@@ -28,6 +28,18 @@ test('Photographic whiteboard and status regions stay inside the sign, clear of 
  expect(getDoorPhotoProfile({articleNumber:'9999'})).toBeNull();expect(getDoorPhotoProfile({articleNumber:'0604',doorPhotoPreviewEnabled:false})).toBeNull();
 });
 
+test('Door preview moves the supplemental text between sides on the number baseline',()=>{
+ const product={articleNumber:'0602',previewType:'door_sign',productType:'dorrskylt',
+  doorNumberConfig:{topMm:41,textHeightMm:32}};
+ const form={doorHeading:'Behandlingsrum',doorSideText:'Sårvård',doorUseNumber:true,doorNumber:'2'};
+ const {rerender}=render(<BadgePreview product={product} productType="dorrskylt" productForm={form}/>);
+ expect(screen.getByText('SÅRVÅRD')).toHaveAttribute('text-anchor','end');
+ expect(screen.getByText('SÅRVÅRD').getAttribute('y')).toBe(screen.getByText('2').getAttribute('y'));
+ rerender(<BadgePreview product={product} productType="dorrskylt" productForm={{...form,doorSideTextSide:'left',doorNumberSide:'right'}}/>);
+ expect(screen.getByText('SÅRVÅRD')).toHaveAttribute('text-anchor','start');
+ expect(screen.getByText('SÅRVÅRD')).toHaveAttribute('x','20.5');
+});
+
 test('Project photo previews retain saved text without adding drawing tools or movable proof controls',()=>{
  const product={articleNumber:'0608',previewType:'door_sign',productType:'dorrskylt',doorSignTextConfig:{layoutMode:'whiteboard_personal'}};
  const {rerender}=render(<BadgePreview photographic product={product} productType="dorrskylt" productForm={{doorHeading:'LABORATORIET'}}/>);

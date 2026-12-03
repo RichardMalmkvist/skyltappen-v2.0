@@ -135,6 +135,25 @@ test('a proof image without physical dimensions needs manual measurements; produ
  assert.equal((await api('POST','/api/projects/p/signs',{kind:'svg',name:'No proof',original:original()})).status,400);
  const manual=await api('POST','/api/projects/p/signs',{kind:'svg',name:'Manual',original:original(),proofOriginal:png,widthMm:400,heightMm:300});assert.equal(manual.status,201);assert.equal(manual.data.sign.widthMm,400);assert.equal(manual.data.sign.heightMm,300);
 }));
+test('a proof-only sign can be previewed and used in a quote before adding its production original',()=>fixture(async({api,directory})=>{
+ const {buildProjectOrderCart}=require('./projectOrderItems'),{freezeCustomSigns}=require('./projectProofSnapshot');
+ const saved=await api('POST','/api/projects/p/signs',{kind:'svg',name:'Egen dekal',proofOriginal:original()});
+ assert.equal(saved.status,201);
+ const {sign,project}=saved.data,route=`/api/projects/p/signs/${sign.id}`;
+ assert.equal(sign.productionFile,undefined);
+ assert.equal((await api('GET',route+'/original')).status,404);
+ assert.equal((await api('GET',route+'/preview')).status,200);
+ const assets=await freezeCustomSigns(project,{directory});
+ assert.equal(assets.find(asset=>asset.signKey===sign.id).proof.id,sign.proofFile.id);
+ assert.equal(assets.find(asset=>asset.signKey===sign.id).production,undefined);
+ assert.ok(buildProjectOrderCart(project,catalog,{requireProduction:false}).some(row=>row.projectMarkerId===sign.id));
+ assert.throws(()=>buildProjectOrderCart(project,catalog),/produktionsfil för S002/);
+ assert.equal((await api('PATCH',route,{removeProofFile:true})).status,400);
+ const attached=await api('PATCH',route,{name:sign.name,description:'',notes:'',widthMm:280,heightMm:69,original:original()});
+ assert.equal(attached.status,200);
+ assert.equal(attached.data.project.updatedAt,project.updatedAt);
+ assert.equal(buildProjectOrderCart(attached.data.project,catalog).find(row=>row.projectMarkerId===sign.id).productionFile.id,attached.data.sign.productionFile.id);
+}));
 
 test('duplicate standalone catalog sign retains dimensions/content and creates an independent identity without changing its source',()=>fixture(async({api,readProjects,writeProjects,originalProject})=>{
  const source={id:'standalone',position:'S010',kind:'catalog',articleId:'a',quantity:3,name:'Dekal',widthMm:300,heightMm:190,price:345,material:'Vinyl',notes:'Dörr 12',text:'Skyddskläder',configuration:{customText:'Skyddskläder',dibondSign:{widthMm:300,heightMm:190,lines:[{text:'Skyddskläder',sizeMm:20}],symbols:[{id:'logo',x:20}]}},createdAt:'2020-01-01',checkedAt:'2020-01-02',unplaced:true,x:null,y:null,page:null};

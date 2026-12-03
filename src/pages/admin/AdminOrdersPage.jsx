@@ -11,10 +11,12 @@ import PageContainer from "../../components/layout/PageContainer";
 import { AdminLayout } from "../../components/admin/AdminNavigation";
 import { getCartItemDisplayRows } from "../../data/orderDisplayHelpers";
 import OrderAcknowledgementModal from "../../components/orders/OrderAcknowledgementModal";
+import OrderProofModal from "../../components/orders/OrderProofModal";
 import OrderEditModal from "../../components/orders/OrderEditModal";
 import { DEPARTMENT_NAMES, DEPARTMENT_STATES, DepartmentStatusIcon, selectedDepartments, allDepartmentsComplete } from "../../components/orders/DepartmentStatus";
 import { getOrderDetails } from "../../data/orderDetailsHelpers";
 import { getOrderCustomer } from "../../data/orderCustomer";
+import { getProjectProductionArtwork } from "../../data/signArtwork";
 
 
 const STATUS_OPTIONS = [
@@ -177,6 +179,7 @@ export default function AdminOrdersPage({
   const [error, setError] = useState("");
   const [exportingPlotter,setExportingPlotter]=useState(false);
   const [showAcknowledgement, setShowAcknowledgement] = useState(false);
+  const [showOrderProof, setShowOrderProof] = useState(false);
   const [documentVariant, setDocumentVariant] = useState("acknowledgement");
   const [showEdit, setShowEdit] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -341,12 +344,48 @@ export default function AdminOrdersPage({
     finally { setBusyDepartment(""); }
   }
 
+  async function openOrderPdf(url, options) {
+    setError("");
+    const viewer = window.open("", "_blank");
+    if (!viewer) {
+      setError("Tillåt nya flikar i webbläsaren för att öppna PDF-filen.");
+      return;
+    }
+    viewer.opener = null;
+    try {
+      const response = await fetch(url, {
+        ...options,
+        headers: { ...options?.headers, "x-admin-password": adminPassword || "" },
+        cache: "no-store",
+      });
+      if (!response.ok || !response.headers.get("Content-Type")?.includes("application/pdf")) {
+        const problem = await response.json().catch(() => null);
+        throw new Error(problem?.message || "Kunde inte hämta PDF-filen.");
+      }
+      const pdf = await response.blob();
+      if (viewer.closed) return;
+      const objectUrl = URL.createObjectURL(pdf);
+      viewer.location.href = objectUrl;
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+    } catch (err) {
+      viewer.close();
+      setError(err.message || "Kunde inte öppna PDF-filen.");
+    }
+  }
+
+  function openProductionPdf(index) {
+    openOrderPdf(`/api/orders/${encodeURIComponent(selectedOrder.id)}/plotter-export`, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({itemIndex:index, productionKind:"original"}),
+    });
+  }
+
   async function exportPlotter(itemIndex,productionKind='all') {
     if(!selectedOrder||exportingPlotter)return;
     const includesDibond=(selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&(canExportParking(item)||canExportDibond(item)||canExportDoor(item)||canExportOT(item)||canExportFixed(item)));
     const includesOT=(selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&canExportOT(item));
     setExportingPlotter(true);setError("");setMessage("");
-    try{await downloadPlotterExport(selectedOrder,adminPassword,itemIndex,productionKind);setMessage((selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&item.projectOriginal&&item.productionFile?.mime==='application/pdf')?"Original-PDF:en är hämtad oförändrad med skärlinjer. Vid flera exemplar får du en ZIP med en PDF per exemplar. Använd originalstorlek (100 %).":productionKind==='all'&&(selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&hasBothProductionFiles(item))?"Filerna är hämtade som ZIP med både kundanpassat underlag och produktionsoriginal. Använd originalstorlek (100 %).":includesOT?"Produktionsfilen är skapad. OT-tavlorna har en sida per beställt exemplar, med ordernummer och exemplarnummer. Skriv ut i originalstorlek (100 %).":includesDibond?"Produktionsfilen är skapad med tryckmotiv och ordermärkning. Använd originalstorlek (100 %).":"Plotterfilen är skapad med ordermärkning på Print Data. Öppna i GoSign i skala 100 % och använd endast CutContour för skärning.");}
+    try{await downloadPlotterExport(selectedOrder,adminPassword,itemIndex,productionKind);setMessage((selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&(getProjectProductionArtwork(item)?.mime==='application/pdf'||(item.projectOriginal&&item.productionFile?.mime==='application/pdf')))?"Produktionsunderlaget innehåller en ordermärkt sida per exemplar. Använd originalstorlek (100 %).":productionKind==='all'&&(selectedOrder.cart||[]).some((item,index)=>(itemIndex===undefined||index===itemIndex)&&hasBothProductionFiles(item))?"Filerna är hämtade som ZIP med både kundanpassat underlag och produktionsoriginal. Använd originalstorlek (100 %).":includesOT?"Produktionsfilen är skapad. OT-tavlorna har en sida per beställt exemplar, med ordernummer och exemplarnummer. Skriv ut i originalstorlek (100 %).":includesDibond?"Produktionsfilen är skapad med tryckmotiv och ordermärkning. Använd originalstorlek (100 %).":"Plotterfilen är skapad med ordermärkning på Print Data. Öppna i GoSign i skala 100 % och använd endast CutContour för skärning.");}
     catch(error){setError(error.message);}
     finally{setExportingPlotter(false);}
   }
@@ -514,16 +553,19 @@ export default function AdminOrdersPage({
                     <div className="order-article-table-wrap">
                       <table className="order-article-table">
                         <thead><tr><th scope="col">Artikel</th><th scope="col">Beskrivning</th><th scope="col">Antal</th><th scope="col">Summa</th></tr></thead>
-                        <tbody>{(selectedOrder.cart || []).map((item, index) => (
+                        <tbody>{(selectedOrder.cart || []).map((item, index) => {
+                          const original = getProjectProductionArtwork(item) || (item.projectOriginal ? item.productionFile : null);
+                          return (
                           <tr key={item.id || `${item.articleNumber}-${index}`}>
-                            <td>{item.projectOriginal&&<ProjectOriginalFiles orderId={selectedOrder.id} item={item} index={index} credential={adminPassword}/>}<span className="order-article-name">{item.badgeName || item.name || "Artikel"}</span><small>{item.articleNumber ? `Art.nr ${item.articleNumber}` : ""}</small>{canExportProduction(item)&&(hasBothProductionFiles(item)?<div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}}><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index,'layout')}>{canExportDoor(item)?'Pappersutskrift – PDF':'Kundanpassad fil – PDF'}</button><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index,'original')}>Produktionsoriginal – PDF</button><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index)}>Ladda ner båda – ZIP</button></div>:<button type="button" disabled={exportingPlotter} onClick={()=>exportPlotter(index)} style={{...DOWNLOAD_BUTTON_STYLE,marginTop:8}}>{exportingPlotter?"Skapar fil…":item.projectOriginal&&item.productionFile?.mime==='application/pdf'&&Number(item.quantity)>1?"Produktionsfiler – ZIP":(canExportParking(item)||canExportDibond(item)||canExportDoor(item)||canExportOT(item)||canExportFixed(item))?"Produktionsfil – PDF":"Plotterfil – GoSign"}</button>)}</td>
+                            <td>{item.projectOriginal&&<ProjectOriginalFiles orderId={selectedOrder.id} item={item} index={index} credential={adminPassword}/>}<span className="order-article-name">{item.badgeName || item.name || "Artikel"}</span><small>{item.articleNumber ? `Art.nr ${item.articleNumber}` : ""}</small>{original?.mime==="application/pdf"?<button type="button" title={original.name} style={{...DOWNLOAD_BUTTON_STYLE,marginTop:8}} onClick={()=>openProductionPdf(index)}>Produktionsfil – PDF</button>:canExportProduction(item)&&(hasBothProductionFiles(item)?<div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}}><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index,'layout')}>{canExportDoor(item)?'Pappersutskrift – PDF':'Kundanpassad fil – PDF'}</button><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index,'original')}>Produktionsoriginal – PDF</button><button type="button" style={DOWNLOAD_BUTTON_STYLE} disabled={exportingPlotter} onClick={()=>exportPlotter(index)}>Ladda ner båda – ZIP</button></div>:<button type="button" disabled={exportingPlotter} onClick={()=>exportPlotter(index)} style={{...DOWNLOAD_BUTTON_STYLE,marginTop:8}}>{exportingPlotter?"Skapar fil…":(canExportParking(item)||canExportDibond(item)||canExportDoor(item)||canExportOT(item)||canExportFixed(item))?"Produktionsfil – PDF":"Plotterfil – GoSign"}</button>)}</td>
                             <td><div className="order-article-description">{getCartItemDisplayRows(item).filter(row => row.label !== "Antal").map((row, rowIndex) => (
                               <span key={`${row.label}-${rowIndex}`}><span className="order-article-field">{row.label}</span>{row.value}</span>
                             ))}</div></td>
                             <td>{item.quantity || 1} st</td>
                             <td>{money(item.lineTotal ?? (Number(item.unitPrice || 0) * Number(item.quantity || 1)))}</td>
                           </tr>
-                        ))}</tbody>
+                          );
+                        })}</tbody>
                       </table>
                     </div>
                     <div className="total-new"><span>Ordersumma</span><strong>{money(selectedOrder.orderTotal)}</strong></div>
@@ -536,9 +578,15 @@ export default function AdminOrdersPage({
                     <details className="order-action-menu" onToggle={openActionMenu}>
                       <summary>Dokument <span aria-hidden="true">⌄</span></summary>
                       <div className="order-action-popover" role="group" aria-label="Orderdokument">
-                        {[["acknowledgement", "Ordererkännande"], ["workOrder", "Arbetsorder"], ["deliveryNote", "Följesedel"], ["quote", "Offert"]].map(([variant, label]) => (
+                        {[["acknowledgement", "Ordererkännande"], ["workOrder", "Arbetsorder"], ["deliveryNote", "Följesedel"]].map(([variant, label]) => (
                           <button key={variant} type="button" onClick={event => { closeActionMenu(event); setDocumentVariant(variant); setShowAcknowledgement(true); }}>{label}</button>
                         ))}
+                        <button type="button" onClick={event => { closeActionMenu(event); setShowOrderProof(true); }}>Internt korrektur</button>
+                        {selectedOrder.approvedProof && (
+                          <button type="button" onClick={event => { closeActionMenu(event); openOrderPdf(`/api/project-proofs/${encodeURIComponent(selectedOrder.approvedProof.id)}/pdf`); }}>
+                            {selectedOrder.approvedProof.approval === "internal" ? "Projektkorrektur" : "Godkänt korrektur"} – PDF · v{selectedOrder.approvedProof.version}
+                          </button>
+                        )}
                       </div>
                     </details>
                     {canEdit && <details className="order-action-menu" onToggle={openActionMenu}>
@@ -628,6 +676,7 @@ export default function AdminOrdersPage({
             onClose={() => setShowAcknowledgement(false)}
           />
         ) : null}
+        {showOrderProof && selectedOrder && <OrderProofModal key={selectedOrder.id} order={selectedOrder} catalogArticles={catalogArticles} credential={adminPassword} onClose={() => setShowOrderProof(false)}/>}
 
         
       </AdminLayout>

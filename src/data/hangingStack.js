@@ -1,4 +1,5 @@
 const {roadSignModel}=require('./roadSignModels');
+const {getHangingSplitFace,hangingSplitText}=require('./hangingSplit');
 const {isParkingPole,poleError}=require('./parkingPole');
 const {roadAssemblyLayout,roadAssemblyError}=require('./roadSignAssembly');
 const isStackable=product=>Boolean(roadSignModel(product))||isParkingPole(product)||isHanging(product);
@@ -29,7 +30,7 @@ function expandHangingStackMarkers(markers,articles=[]){return markers.flatMap(m
   if(!Number.isFinite(top)||top<0||(layout.pole&&layout.panels.some(p=>p.y+p.height>layout.height)))throw new Error('Skyltarna måste rymmas på stolpen.');
  }
  if(entries.some(e=>!e.product||(roadSignModel(product)?!roadSignModel(e.product)&&!isParkingPole(e.product):!isHanging(e.product))))throw new Error('Någon artikel i skyltpaketet saknas eller är inte en pendlad skylt.');
- return entries.map((entry,index)=>({...marker,id:index?marker.id+'::'+entry.id:marker.id,articleId:entry.product.id,...(isParkingPole(entry.product)?{quantity:Number(marker.quantity??1)*Number(entry.form.poleCount??1)}:{}),text:[entry.form.customText,entry.form.customTextLine1,entry.form.customTextLine2].filter(Boolean).join(' / '),configuration:{...entry.form,hangingPackageOrder:index+1,hangingPackageSize:entries.length},...(index?{price:undefined,name:undefined,description:undefined}:{}),notes:[marker.notes,'Skylt '+(index+1)+' av '+entries.length+' i samma upphängning'].filter(Boolean).join(' · ')}));
+ return entries.map((entry,index)=>({...marker,id:index?marker.id+'::'+entry.id:marker.id,articleId:entry.product.id,...(isParkingPole(entry.product)?{quantity:Number(marker.quantity??1)*Number(entry.form.poleCount??1)}:{}),text:getHangingSplitFace(entry.product,entry.form)?hangingSplitText(entry.form.hangingSplit):[entry.form.customText,entry.form.customTextLine1,entry.form.customTextLine2].filter(Boolean).join(' / '),configuration:{...entry.form,hangingPackageOrder:index+1,hangingPackageSize:entries.length},...(index?{price:undefined,name:undefined,description:undefined}:{}),notes:[marker.notes,'Skylt '+(index+1)+' av '+entries.length+' i samma upphängning'].filter(Boolean).join(' · ')}));
  });}
 function validateProjectConfiguration(configuration){
  if(!configuration||typeof configuration!=='object'||Array.isArray(configuration))throw new Error('Ogiltiga produktuppgifter.');

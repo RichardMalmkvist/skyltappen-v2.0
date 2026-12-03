@@ -1,4 +1,5 @@
 import {hangingSymbolKind} from './hangingTargetRules';
+import {hangingSplitSymbolIds} from './hangingSplit';
 const DEFAULT_HANGING_SIGN_SYMBOLS = [
   {
     id: "waiting-room",
@@ -34,6 +35,8 @@ export function getHangingSignSymbolById(symbolId) {
 // Keep the actual artwork with the order so later symbol edits cannot change it.
 export function getHangingSignSymbolAssets(form = {}) {
   const ids = [...new Set([
+    ...hangingSplitSymbolIds(form.hangingSplit),
+    ...hangingSplitSymbolIds(form.hangingSplit?.back),
     ...(Array.isArray(form.hangingSignSymbols) ? form.hangingSignSymbols : []),
     form.hangingSignSymbol,
     ...(form.hangingSignDifferentBackText ? [

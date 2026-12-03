@@ -1,14 +1,16 @@
 import {getHangingSignSymbolAssets} from './hangingSignSymbols';
 import {getDoorSignSymbolById} from './doorSignSymbols';
 import {getCatalogArticles} from './catalogStore';
+import {getProjectProductionArtwork} from './signArtwork';
+import {isAreaPriced} from './areaPricing';
 export const canExportHangingSign = item => item?.productType === 'pendlad_skylt' || item?.previewType === 'hanging_sign' || Boolean(item?.hangingSignPreset);
 export const canExportDibond = item => item?.productType === 'dibondskylt' || item?.previewType === 'dibond_sign' || Boolean(item?.dibondSign || item?.configuration?.dibondSign);
 export const canExportDoor = item => item?.doorSignTextEnabled!==false&&(item?.previewType==='door_sign'||item?.productType==='dorrskylt'||item?.doorSignTextEnabled===true);
 export const canExportFixed = item => Boolean((item?.productionFile||getCatalogArticles().find(article=>String(article.id)===String(item?.articleId||item?.badgeId)||(item?.articleNumber&&article.articleNumber===item.articleNumber))?.productionFile)?.id);
 export const canExportParking = item => item?.previewType === "parking_sign" || Boolean(item?.parkingSignConfig);
 export const canExportOT = item => Boolean(item?.otBoard||item?.configuration?.otBoard);
-export const canExportProduction = item => canExportParking(item) || canExportHangingSign(item) || canExportDibond(item) || canExportDoor(item) || canExportOT(item) || canExportFixed(item);
-export const hasBothProductionFiles = item => canExportFixed(item)&&(canExportParking(item)||canExportHangingSign(item)||canExportDibond(item)||canExportDoor(item)||canExportOT(item));
+export const canExportProduction = item => canExportParking(item) || canExportHangingSign(item) || canExportDibond(item) || canExportDoor(item) || canExportOT(item) || canExportFixed(item) || Boolean(getProjectProductionArtwork(item)) || isAreaPriced(item) || isAreaPriced(item?.configuration);
+export const hasBothProductionFiles = item => !getProjectProductionArtwork(item)&&canExportFixed(item)&&(canExportParking(item)||canExportHangingSign(item)||canExportDibond(item)||canExportDoor(item)||canExportOT(item));
 
 export async function downloadPlotterExport(order, adminPassword, itemIndex, productionKind='all') {
   const items=(order.cart||[]).filter((item,index)=>productionKind!=='original'&&(itemIndex===undefined||index===itemIndex)&&canExportHangingSign(item));

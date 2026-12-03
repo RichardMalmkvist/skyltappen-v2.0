@@ -1,7 +1,8 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
+import {forwardSignEditorGestures} from './forwardSignEditorGestures';
 import {newDibondSign} from '../../data/dibondHelpers';
 import {outdoorStandLayout} from '../../data/outdoorStand3D';
 import {updateDirectionPanel} from '../../data/directionSigns';
@@ -56,7 +57,7 @@ export default function OutdoorStand3D({product,form,sourceRef,onUnavailable,onS
   const start=async()=>{try{
    renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);
    const canvas=renderer.domElement;canvas.style.visibility='hidden';canvas.tabIndex=0;canvas.setAttribute('aria-label','3D-vy av skylt med stolpar. Dra för att rotera. Home återställer vyn.');container.append(canvas);
-   controls=new OrbitControls(camera,canvas);controls.enablePan=false;controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.15;controls.addEventListener('change',schedule);controls.addEventListener('start',()=>{animation=null;editingRef.current=false;setEditing(false);});
+   controls=createProductOrbitControls(camera,canvas);controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.15;controls.addEventListener('change',schedule);controls.addEventListener('start',()=>{animation=null;});canvas.addEventListener('pointerdown',event=>{if(event.button===1)return;editingRef.current=false;setEditing(false);});forwardSignEditorGestures(canvas,abort.signal);
    scene.add(new THREE.HemisphereLight(0xffffff,0x999999,1.4));const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(-2,3,4);scene.add(light);
    const resize=()=>{const {width,height}=container.getBoundingClientRect();if(!width||!height)return;renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();if(focusedRef.current!=null)focus(focusedRef.current,false);else reset(editingRef.current);};observer=new ResizeObserver(resize);observer.observe(container);resize();
    const response=await fetch((process.env.PUBLIC_URL||'')+'/models/outdoor-stand.glb',{signal:abort.signal});if(!response.ok)throw new Error('Stolpmodellen kunde inte hämtas.');

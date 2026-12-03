@@ -122,7 +122,7 @@ function installProjectProofApprovals(app,{store,accountSession,readUsers,readPr
    if(proof.status!=='draft')problem(409,'Ett skickat korrektur kan inte ändras.');
    if(JSON.stringify(req.body||{}).length>30*1024*1024)problem(413,'Korrekturet är för stort. Dela upp det i flera korrektur.');
    const artwork=validateProofArtwork(req.body.artwork||[],proof.selectedSignKeys||[]);
-   const bytes=await makeProjectProofPdf(req.body.pages,proof);
+   const bytes=await makeProjectProofPdf(req.body.pages,proof,req.body.vectorArt,document,req.body.descriptionText);
    const meta={sha256:pdfHash(bytes),pageCount:req.body.pages.length,showPrices:req.body.showPrices!==false,savedAt:new Date().toISOString()};
    await store.writeDocument(proof.id,{...document,artwork,archivedPdf:{meta,data:bytes.toString('base64')}});
    proof.pdf=meta;proof.showPrices=meta.showPrices;await store.writeState(state);return {proof:publicMeta(proof)};

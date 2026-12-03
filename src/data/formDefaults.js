@@ -18,6 +18,8 @@ export const EMPTY_PRODUCT_FORM = {
   customTextLine1: "",
   customTextLine2: "",
   doorHeading: "",
+  doorSideText: "",
+  doorSideTextSide: "right",
   doorName: "",
   doorTitle: "",
   doorExtra: "",

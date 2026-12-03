@@ -4,6 +4,7 @@ import {supportsFlagSign3D} from './flagSign3D';
 import {supportsNameBadge3D} from './nameBadge3D';
 import {supportsBentMetal3D} from './bentMetalModel';
 import {roadSignModel} from './roadSignModels';
+import {isThinDecal3D} from './decal3D';
 
 export function product3DView(product,form={}){
  if(!product)return null;
@@ -17,7 +18,7 @@ export function product3DView(product,form={}){
  if(['1003','1004','1005','1006','1103','1104','1105','1106','1302','1402'].includes(number))return 'editable';
  if(supportsBentMetal3D(product))return 'bent';
  if(product.previewType==='dibond_sign')return 'editable';
- if(['0737','0720','0721','0722','0723','0724'].includes(number))return 'decal';
+ if(isThinDecal3D(product))return form.dibondSign?.uploadedArtwork?'editable':'decal';
  if(['0601','0602','0603','0604','0607','0608','0609','0610','0614','0616'].includes(number.padStart(4,'0')))return 'door';
  return null;
 }
@@ -26,6 +27,6 @@ export function product3DView(product,form={}){
 export function editableSignThicknessMm(product={}){
  const number=String(product.articleNumber||'').trim();
  if(['1003','1004','1103','1104','1302','1402'].includes(number))return 4;
- if(product.productType==='dekal'||['1005','1006','1105','1106'].includes(number))return .2;
+ if(product.productType==='dekal'||isThinDecal3D(product)||['1005','1006','1105','1106'].includes(number))return .2;
  return product.previewType==='dibond_sign'?3:.2;
 }

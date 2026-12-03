@@ -32,6 +32,31 @@ test('PDF remains byte-for-byte unchanged in production, with no generated blank
  assert.deepEqual((await exportOrder({cart:[ot]},{artworkStore:store})).data,bytes);
  await assert.rejects(store.validate({...ot,otBoard:{...ot.otBoard,uploadedArtwork:{...art,id:'00000000-0000-0000-0000-000000000000',preview:'/api/sign-artworks/00000000-0000-0000-0000-000000000000/preview'}}}),/hittades/);
 }));
+test('project article keeps a clean visual and exports the separate Corel production original',()=>fixture(async(store,directory)=>{
+ const visual=await store.save(input);
+ const doc=new PDFDocument({size:[600*72/25.4,400*72/25.4]}),parts=[];
+ const saved=new Promise((resolve,reject)=>{doc.on('data',b=>parts.push(b));doc.on('end',()=>resolve(Buffer.concat(parts)));doc.on('error',reject);});
+ doc.addSpotColor('CutContour',0,100,0,0);doc.rect(10,10,100,100).strokeColor('CutContour').stroke();doc.end();
+ const bytes=await saved,production=await store.save({name:'Skäroriginal.pdf',dataUrl:'data:application/pdf;base64,'+bytes.toString('base64'),productionOnly:true});
+ assert.equal((await store.read(production.id)).preview,undefined);
+ const article={id:'a',articleNumber:'0705',previewType:'dibond_sign',unitPrice:100};
+ const configuration={dibondSign:product(visual).dibondSign,projectProductionArtwork:production};
+ const marker={id:'s',articleId:'a',quantity:1,configuration};
+ const [item]=buildProjectOrderItems([marker],[article]);
+ assert.equal(item.dibondSign.uploadedArtwork.id,visual.id);
+ assert.equal(item.configuration.projectProductionArtwork.id,production.id);
+ const [frozen]=await freezeCustomSigns({signs:[marker],drawings:[]},{directory},[article]);
+ assert.equal(frozen.proof.id,visual.id);
+ assert.deepEqual(Buffer.from(frozen.production.data,'base64'),bytes);
+ const marked=await exportOrder({orderNumber:'TEST',cart:[{...item,quantity:2}]},{artworkStore:store});
+ const {PDFDocument:ParsedPdf}=require('pdf-lib');
+ assert.equal((await ParsedPdf.load(marked.data)).getPageCount(),2);
+ assert.match(marked.data.toString('latin1'),/CutContour/);
+ await assert.rejects(store.validate({...configuration,dibondSign:product(production).dibondSign}),/rätt fält/);
+ const svgOriginal=await store.save({...input,productionOnly:true,cutColor:'#ff00ff',dataUrl:'data:image/svg+xml;base64,'+Buffer.from(svg.replace('</svg>','<rect x="1" y="1" width="598" height="398" fill="none" stroke="#ff00ff"/></svg>')).toString('base64')});
+ const svgResult=await exportOrder({orderNumber:'TEST',cart:[{...item,configuration:{...configuration,projectProductionArtwork:svgOriginal}}]},{artworkStore:store});
+ assert.match(svgResult.data.toString('latin1'),/CutContour/);
+}));
 test('Upload requires an approved account and the saved preview is served as an inert image',()=>fixture(async(store,directory)=>{
  const express=require('express'),app=express();app.use(express.json());installSignArtwork(app,{directory,accountSession:async req=>req.headers.authorization?{id:'user'}:null});const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base='http://127.0.0.1:'+server.address().port;
  try{assert.equal((await fetch(base+'/api/sign-artworks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)})).status,401);const response=await fetch(base+'/api/sign-artworks',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'test'},body:JSON.stringify(input)});assert.equal(response.status,201);const {artwork}=await response.json(),preview=await fetch(base+artwork.preview);assert.equal(preview.status,200);assert.match(preview.headers.get('Content-Security-Policy'),/sandbox/);}finally{await new Promise(resolve=>server.close(resolve));}

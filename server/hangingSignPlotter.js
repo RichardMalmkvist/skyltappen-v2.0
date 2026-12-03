@@ -1,15 +1,21 @@
-const {getSignArtwork}=require('../src/data/signArtwork');
+const {getSignArtwork,getProjectProductionArtwork}=require('../src/data/signArtwork');
 const {placedArtworkPdf}=require('./signArtworkPdf');
+const {markProductionPdf}=require('./markedProductionPdf');
 const {createSignArtworkStore}=require('./signArtwork');
 const {hangingFaceAppearance}=require('../src/data/additionalHangingArticles');
 const {createProjectSignFileStore}=require('./projectSignFiles');
-const {hangingTargetLayout,hangingWithoutTextError}=require('../src/data/hangingTargetLayout');
+const {hangingTargetLayout,hangingWithoutTextError,hangingTextClearance,isDoubleLineHangingSign,hangingTextLine,hangingDoubleTextLines}=require('../src/data/hangingTargetLayout');
 const {largeHangingArrow}=require('../src/data/largeHangingArrow');
 const {isParking,makeParkingPdf}=require("./parkingProduction");
+const {isAreaPriced}=require('../src/data/areaPricing');
+const {areaCutLayout}=require('./areaPlotter');
 const fs=require('fs'),path=require('path'),sax=require('sax');
 const PDFDocument=require('pdfkit'),SVGtoPDF=require('svg-to-pdfkit');
 const {zipFiles}=require('./badgeProduction');
 const {getHangingBackForm,isDoubleSidedHangingSign}=require('../src/data/hangingSignBackText');
+const {getHangingSplitFace,hangingSplitLayout,hangingStripeWidthMm}=require('../src/data/hangingSplit');
+const {hangingTextHeightMm}=require('../src/data/hangingTextSize');
+const {hangingRowsMm}=require('../src/data/hangingRows');
 const {fonts,textCurves}=require('./productionText');
 const {vinylTextLayout}=require('./vinylTextProduction');
 const {vinylTextSettings}=require('../src/data/vinylText');
@@ -94,33 +100,89 @@ function resolveSymbol(id,assets){
   if(id==='stairs-reference'||(!asset&&/^(?:trappa|stairs|staircase)$/i.test(String(id))))return vectorAsset(fs.readFileSync(path.join(ASSETS,'stairs.svg'),'utf8'),'Trappa');
   fail('Symbolen ”'+(asset?.name||id)+'” saknar sparad SVG. Lägg in vektorversionen under Symboler och försök igen.');
 }
+function splitFaceBody(product,form,face,assets,back,cap,font){
+ const green=hangingFaceAppearance(product,back).isGreen;
+ const leadingSpaceWidth=line=>(line.match(/^ +/)?.[0].length||0)*font.glyphs[' '].advance*cap/font.capHeight;
+ const layout=hangingSplitLayout(product,face,id=>{
+  const saved=assets.get(id);
+  if(green&&hangingSymbolKind(saved||{id})!=='target')return saved;
+  const asset=resolveSymbol(id,assets);
+  return {...asset,kind:hangingSymbolKind(saved||{id}),ratio:asset.viewBox[2]/asset.viewBox[3]};
+ },{back,form,measureWidth:line=>{
+  const {bbox}=textCurves(line,font,cap,0,0);
+  return bbox[2]-bbox[0]+leadingSpaceWidth(line);
+ }});
+ const {width,height,dividerMm}=layout;
+ const double=isDoubleLineHangingSign(product);
+ const {centers}=hangingRowsMm(width,height,double);
+ const stripe=hangingStripeWidthMm(product);
+ let body='<rect x="'+(dividerMm-stripe/2)+'" y="0" width="'+stripe+'" height="'+height+'"/>';
+ for(const half of layout.halves){
+  const label=half.side==='left'?'Vänster halva':'Höger halva';
+  if(half.error)fail(label+': '+half.error);
+  for(const symbol of half.symbols)body+=place(symbol,symbol.x,symbol.y,symbol.width,symbol.height);
+  for(const [i,line] of half.lines.entries()){
+   if(!line)continue;
+   const y=centers[i]+cap*(double ? .5 : .4125);
+   const shape=textCurves(line,font,cap,0,y);
+   const bounds=half.textBounds[i];
+   const indent=leadingSpaceWidth(line);
+   const x=bounds.align==='left'?bounds.left-shape.bbox[0]+indent:bounds.right-shape.bbox[2];
+   if(shape.bbox[2]-shape.bbox[0]+indent>bounds.right-bounds.left+.00001||shape.bbox[1]<0||shape.bbox[3]>height)
+    fail(label+': Texten får inte plats i fasta produktionsmått. Korta texten eller flytta innehåll till den andra halvan.');
+   body+='<g transform="translate('+x+' 0)">'+shape.body+'</g>';
+  }
+  if(half.arrow==='none')continue;
+  const filename={left:'pil-vanster.svg',right:'pil-hoger.svg',up:'pil-upp.svg',down:'pil-ner.svg'}[half.arrow];
+  const large=width===1500, box=half.arrowBox;
+  const asset=large?largeHangingArrow(half.arrow):vectorAsset(fs.readFileSync(path.join(PUBLIC,filename),'utf8'),'Pil');
+  const scale=large?1:Math.min(box.width/asset.viewBox[2],box.height/asset.viewBox[3]);
+  const w=asset.viewBox[2]*scale,h=asset.viewBox[3]*scale;
+  body+=place(asset,box.x+(box.width-w)/2,box.y+(box.height-h)/2,w,h);
+ }
+ if(!green){
+  body+='<rect x="0" y="0" width="'+stripe+'" height="'+height+'"/><rect x="'+(width-stripe)+'" y="0" width="'+stripe+'" height="'+height+'"/>';
+ }
+ if(product.hangingSignDivider)body+='<rect x="0" y="'+(height/2-.5)+'" width="'+width+'" height="1"/>';
+ return body;
+}
 function faceLayout(product,form,assets,{back=false}={}){
   if(product.vinylText)return vinylTextLayout(product,form);
   const rules=product.hangingSignRules||{},width=val(product.hangingSignSizeMm,rules.widthMm),height=val(product.hangingSignHeightMm,rules.heightMm);
   if(![1000,1500].includes(width)||!height||height<60||height>500)fail('Skyltens produktionsmått saknas eller stöds inte. Spara en 1000/1500 mm-produktmall på artikeln först.');
-  const large=width===1500,cap=large?70:40,font=large?fonts.regular:fonts.bold;
+  const large=width===1500,cap=hangingTextHeightMm(width,form),font=large?fonts.regular:fonts.bold;
+  const split=getHangingSplitFace(product,form,back);
+  if(split)return {width,height,body:splitFaceBody(product,form,split,assets,back,cap,font)};
   const green=hangingFaceAppearance(product,back).isGreen;
-  const double=(product.hangingSignTextMode||form.hangingSignTextMode)==='double';
-  const lines=form.hangingSignWithoutText?[]:double?[form.customTextLine1||form.customText,form.customTextLine2]:[form.customText||form.customTextLine1];
+  const double=isDoubleLineHangingSign(product,form);
   let {left,right}=arrowValues(form);
   if(product.hangingSignTextOnly){left='none';right='none';}
   if(back&&!product.hangingSignDifferentBackText){const front=arrowValues(product);left=mirror(front.right);right=mirror(front.left);}
   const ids=green?(greenTargetsEnabled(product)?idsFor(form).filter(id=>hangingSymbolKind(assets.get(String(id))||{id})==='target'):[]):idsFor(form);
-  const missing=hangingWithoutTextError({...form,hangingSignSymbols:ids},[...assets.values()]);if(missing)fail(missing);
+  const missing=hangingWithoutTextError({...form,hangingSignSymbols:ids});if(missing)fail(missing);
   const resolved=ids.map(id=>{const asset=resolveSymbol(id,assets);return {...asset,id,kind:hangingSymbolKind(assets.get(String(id))||{id}),ratio:asset.viewBox[2]/asset.viewBox[3]};});
   const symbols=hangingTargetLayout(product,form,resolved);
-  let body=symbols.items.map(item=>place(item,item.x,item.y,item.width,item.height)).join('');
+  const lines=form.hangingSignWithoutText?[]:double?hangingDoubleTextLines(form,symbols.occupiedRows):[hangingTextLine(form.customText||form.customTextLine1)];
   const edge=val(rules.symbolRightMm,large?190:125);
   const arrowW=large?110:60,arrowH=large?80:50,arrowEdge=val(rules.arrowEdgeMm,30);
-  let rightLimit=Math.min(symbols.textRight,width-(right!=='none'?arrowEdge+arrowW+10:10));
+  const rightLimit=width-(right!=='none'?arrowEdge+arrowW+10:10);
   if(symbols.items.some(item=>!item.left)&&right!=='none'&&width-edge>width-arrowEdge-arrowW)fail('Symbolerna överlappar högerpilen. Justera beställningens val.');
-  const textX=symbols.textStart;
-  const em=cap*font.unitsPerEm/font.capHeight;
-  const lineHeight=em*(large?1.02:1.08)+(large?0:5);
+  const {centers}=hangingRowsMm(width,height,double);
   // The 0303 Corel reference has a 40 mm cap height and 63 mm baseline.
-  const baseline=double?height/2-lineHeight/2+cap*.4125:height/2+cap*.4125;
-  for(let i=0;i<lines.length;i++){
-    const text=textCurves(lines[i],font,cap,textX,baseline+i*lineHeight);
+  const textEntries=lines.map((line,index)=>({line,y:centers[index]+cap*(double ? .5 : .4125)}))
+    .filter(({line},index)=>line||!symbols.occupiedRows.includes(index+1)||!double);
+  const textLines=textEntries.map(({line,y})=>textCurves(line,font,cap,0,y));
+  const rows=textLines.map(({bbox})=>({right:bbox[2],top:bbox[1],bottom:bbox[3]}));
+  const minStart=Math.max(hangingStripeWidthMm(product)+10,left!=='none'?arrowEdge+arrowW+10:0)
+    -Math.min(0,...textLines.map(text=>text.bbox[0]));
+  const clearance=hangingTextClearance({rows,items:symbols.textItems,start:symbols.textStart,minStart,
+    maxRight:Math.min(rightLimit,width-hangingStripeWidthMm(product)-10),gap:val(rules.symbolGapMm,5),back});
+  if(clearance.overlap)fail('Texten och symbolerna får inte plats bredvid varandra. Korta texten eller välj färre symboler eller målpunkter.');
+  const textX=symbols.textStart+clearance.textShift;
+  const placedSymbols=symbols.items.map(item=>item.left?item:{...item,x:item.x+clearance.symbolShift});
+  let body=placedSymbols.map(item=>place(item,item.x,item.y,item.width,item.height)).join('');
+  for(const {line,y} of textEntries){
+    const text=textCurves(line,font,cap,textX,y);
     if(text.bbox[2]>rightLimit||text.bbox[0]<4||text.bbox[1]<0||text.bbox[3]>height)fail('Texten får inte plats i fasta produktionsmått. Korta texten eller justera artikelvalet; exporten krymper aldrig texten automatiskt.');
     body+=text.body;
   }
@@ -129,14 +191,13 @@ function faceLayout(product,form,assets,{back=false}={}){
     const asset=large?largeHangingArrow(direction):vectorAsset(fs.readFileSync(path.join(PUBLIC,{'left':'pil-vanster.svg','right':'pil-hoger.svg','up':'pil-upp.svg','down':'pil-ner.svg'}[direction]),'utf8'),'Pil');
     const scale=large?1:Math.min(arrowW/asset.viewBox[2],arrowH/asset.viewBox[3]);
     const w=asset.viewBox[2]*scale,h=asset.viewBox[3]*scale;
-    const refH=double?Math.min(height,large?140:93):height;
-    const y=(refH-h)/2+(double?8:0);
+    const y=centers[0]-h/2;
     const x=(side==='left'?arrowEdge:width-arrowEdge-arrowW)+(arrowW-w)/2;
     if(side==='left'&&x+w>textX)fail('Vänsterpilen överlappar texten.');
-    if(symbols.items.some(item=>x<item.x+item.width&&x+w>item.x&&y<item.y+item.height&&y+h>item.y))fail('Pilen överlappar en målpunkt eller symbol.');
+    if(placedSymbols.some(item=>x<item.x+item.width&&x+w>item.x&&y<item.y+item.height&&y+h>item.y))fail('Pilen överlappar en målpunkt eller symbol.');
     body+=place(asset,x,y,w,h);
   }
-  if(!green&&!product.hangingSignTextOnly){const stripe=val(rules.sideStripeMm,4);body+='<rect x="0" y="0" width="'+stripe+'" height="'+height+'"/><rect x="'+(width-stripe)+'" y="0" width="'+stripe+'" height="'+height+'"/>';}
+  if(!green&&!product.hangingSignTextOnly){const stripe=hangingStripeWidthMm(product);body+='<rect x="0" y="0" width="'+stripe+'" height="'+height+'"/><rect x="'+(width-stripe)+'" y="0" width="'+stripe+'" height="'+height+'"/>';}
   if(product.hangingSignDivider)body+='<rect x="0" y="'+(height/2-.5)+'" width="'+width+'" height="1"/>';
   return {width,height,body};
 }
@@ -169,7 +230,7 @@ async function exportOrder(order,{itemIndex,productionKind='all',symbolAssets=[]
   if(!['all','layout','original'].includes(productionKind))fail('Ogiltig typ av produktionsfil.');
   const cart=order.cart||[];
   if(itemIndex!==undefined&&(!Number.isInteger(itemIndex)||itemIndex<0||itemIndex>=cart.length))fail('Ogiltig artikelrad.');
-  const selected=cart.map((item,index)=>({item,index})).filter(({item})=>isParking(item)||isHanging(item)||isDibond(item)||isDoor(item)||isOT(item)||hasProductionFile({productionFile:productionFileFor(item,catalog)})).map((entry,index)=>({...entry,sequence:index+1})).filter(({index})=>itemIndex===undefined||index===itemIndex);
+  const selected=cart.map((item,index)=>({item,index})).filter(({item})=>getProjectProductionArtwork(item)||isAreaPriced(item)||isAreaPriced(item.configuration)||isParking(item)||isHanging(item)||isDibond(item)||isDoor(item)||isOT(item)||hasProductionFile({productionFile:productionFileFor(item,catalog)})).map((entry,index)=>({...entry,sequence:index+1})).filter(({index})=>itemIndex===undefined||index===itemIndex);
   if(!selected.length)fail('Ordern innehåller inga skyltar som kan exporteras.');
   const files=[],ref=String(order.orderNumber||order.submissionNumber||order.id).replace(/[^a-zA-Z0-9_-]/g,'_');let size=0;
   for(const {item,index,sequence} of selected){
@@ -182,6 +243,20 @@ async function exportOrder(order,{itemIndex,productionKind='all',symbolAssets=[]
     if(isDoor(product)&&!product.doorSymbolImage){const supplemental=doorSymbolAssets.find(asset=>asset.itemIndex===index&&asset.id===product.doorSymbol);if(supplemental)product.doorSymbolImage=supplemental.image;}
     const snapshots=savedAssets(item,symbolAssets),quantity=Number(item.quantity);
     if(!Number.isSafeInteger(quantity)||quantity<1||quantity>1000)fail('Exportera 1–1000 exemplar per artikelrad.');
+    const production=getProjectProductionArtwork(item);
+    if(production){
+      if(productionKind==='layout')continue;
+      const store=artworkStore||createSignArtworkStore();await store.validate(product);
+      const asset=await store.original(production.id),copies=quantity*(product.dibondSign?.outdoorSign?.doubleSided?2:1);
+      if(asset.mime==='application/pdf'){
+        const pdf=await markProductionPdf(asset.bytes,copies,label);
+        files.push([baseStem+'-produktion.pdf',pdf]);size+=pdf.length;
+      }else{
+        const pdf=await makeArticleProductionPdf(asset,copies,baseStem,{label});files.push([baseStem+'-original.pdf',pdf]);size+=pdf.length;
+      }
+      if(size>30*1024*1024||files.length>100)fail('Exporten är för stor. Välj färre exemplar.');
+      continue;
+    }
     const uploaded=getSignArtwork(product);
     if(uploaded){
       const store=artworkStore||createSignArtworkStore();await store.validate(product);const asset=await store.original(uploaded.id),copies=quantity*(product.dibondSign?.outdoorSign?.doubleSided?2:1);
@@ -198,11 +273,8 @@ async function exportOrder(order,{itemIndex,productionKind='all',symbolAssets=[]
       if(meta.mime==='application/pdf'){
         const asset=await (readProjectFile||createProjectSignFileStore().read)(meta.id);
         if(asset.mime!=='application/pdf'||asset.bytes.subarray(0,5).toString()!=='%PDF-')fail('Produktionsoriginalet är ingen giltig PDF.');
-        // Keep Corel's vector artwork, spot colours and cut paths byte-for-byte.
-        for(let copy=1;copy<=quantity;copy++){
-          size+=asset.bytes.length;if(size>30*1024*1024||files.length>=100)fail('Exporten är för stor. Exportera färre exemplar eller artikelrader åt gången.');
-          files.push([stem+'-original'+(quantity>1?'-ex'+String(copy).padStart(2,'0')+'-av'+quantity:'')+'.pdf',asset.bytes]);
-        }
+        const pdf=await markProductionPdf(asset.bytes,quantity,label);
+        files.push([stem+'-produktion.pdf',pdf]);size+=pdf.length;
       }else{
         const original=await read(meta.id),pdf=await makeArticleProductionPdf(original,quantity,stem,{label:label+' | Produktionsoriginal'});
         files.push([stem+'.pdf',pdf]);size+=pdf.length;
@@ -210,6 +282,17 @@ async function exportOrder(order,{itemIndex,productionKind='all',symbolAssets=[]
       if(size>30*1024*1024||files.length>100)fail('Exporten är för stor. Exportera färre artikelrader åt gången.');
     }
     if(productionKind==='original')continue;
+    if(isAreaPriced(product)){
+      const layout=areaCutLayout(product),perFile=Math.floor(5010/(layout.height+10));
+      for(let start=0;start<quantity;start+=perFile){
+        const copies=Math.min(perFile,quantity-start),height=layout.height*copies+10*(copies-1);
+        const stem=baseStem+'-etsfoliering'+(quantity>perFile?'-del'+(Math.floor(start/perFile)+1):'');
+        const pdf=await makePdf(makeSvg(layout,copies),layout.width,height,stem,{label});
+        files.push([stem+'.pdf',pdf]);size+=pdf.length;
+        if(size>30*1024*1024||files.length>100)fail('Exporten är för stor. Exportera färre exemplar eller artikelrader åt gången.');
+      }
+      continue;
+    }
     if(isParking(product)){const stem=baseStem+"-print";const pdf=await makeParkingPdf(product,quantity,stem,{label,readImage:readDibondImage});files.push([stem+".pdf",pdf]);size+=pdf.length;if(size>30*1024*1024||files.length>100)fail("Exporten är för stor.");continue;}
     if(isOT(product)){
       const stem=baseStem+(fixed?'-print':'');

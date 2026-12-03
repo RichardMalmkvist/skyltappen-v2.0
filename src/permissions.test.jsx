@@ -51,6 +51,20 @@ test('Dibond order offers production PDF and downloads the selected row',async()
  click.mockRestore();
  canvas.mockRestore();
 });
+test('the production button opens the marked export for the uploaded PDF and its ordered copies',async()=>{
+ const order={...mine,cart:[{previewType:'dibond_sign',badgeName:'Dibond',quantity:2,configuration:{projectProductionArtwork:{id:'artwork',mime:'application/pdf',name:'Skäroriginal.pdf'}}}]};
+ const viewer={location:{},close:jest.fn()};
+ const open=jest.spyOn(window,'open').mockReturnValue(viewer);
+ const route='/api/orders/mine/plotter-export';
+ URL.createObjectURL=jest.fn(()=> 'blob:original');URL.revokeObjectURL=jest.fn();
+ fetch.mockImplementation(async url=>url===route?{ok:true,blob:async()=>new Blob(['%PDF-'],{type:'application/pdf'}),headers:{get:()=> 'application/pdf'}}:{ok:true,json:async()=>catalog});
+ try{
+  render(<AdminOrdersPage role="personal" orders={[order]} adminPassword="account:test"/>);
+  fireEvent.click(screen.getByRole('button',{name:'Produktionsfil – PDF'}));
+  await waitFor(()=>expect(viewer.location.href).toBe('blob:original'));
+  expect(fetch).toHaveBeenCalledWith(route,expect.objectContaining({method:'POST',headers:{'Content-Type':'application/json','x-admin-password':'account:test'},body:JSON.stringify({itemIndex:0,productionKind:'original'})}));
+ }finally{open.mockRestore();}
+});
 
 test('Missing production endpoint explains that the server must be restarted',async()=>{
  const dibond={...mine,cart:[{previewType:'dibond_sign',badgeName:'Dibond',quantity:1}]};
@@ -97,16 +111,53 @@ test('Admin keeps every navigation section',()=>{
  for(const label of ['Statistik','Ordrar att godkänna','Namnbrickor & yrkestitlar','Planering','Artiklar','Symboler','Artikelgrupper','Projekt & Korrektur','Användare','Ritningar','Inställningar'])expect(screen.getByRole('button',{name:label})).toBeInTheDocument();
 });
 
-test('Personal has status controls and all four printable documents, without order editing',async()=>{
+test('Personal has status controls and internal order documents, without order editing',async()=>{
  render(<AdminOrdersPage role="personal" orders={[mine]} adminPassword="account:test"/>);
  await waitFor(()=>expect(fetch).toHaveBeenCalled());
  for(const label of ['Redigera','Planera order','Ta bort order',/Ny order/])expect(screen.queryByRole('button',{name:label})).not.toBeInTheDocument();
  expect(screen.getByRole('combobox',{name:'Orderstatus'})).toBeEnabled();
  expect(screen.getByRole('combobox',{name:'Status Layout'})).toBeEnabled();
  fireEvent.click(screen.getByText('Dokument'));
- for(const label of ['Ordererkännande','Arbetsorder','Följesedel','Offert'])expect(screen.getByRole('button',{name:label})).toBeInTheDocument();
- fireEvent.click(screen.getByRole('button',{name:'Offert'}));
+ for(const label of ['Ordererkännande','Arbetsorder','Följesedel','Internt korrektur'])expect(screen.getByRole('button',{name:label})).toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'Offert'})).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:'Internt korrektur'}));
  expect(screen.getByRole('button',{name:/Skriv ut/})).toBeInTheDocument();
+});
+
+test('the internal proof previews the saved magnet sign configuration from a storefront order',async()=>{
+ const order={...mine,cart:[{articleNumber:'0613',previewType:'badge',productType:'dorrskylt_tillbehor',badgeName:'Magnetskylt med lyftflik',name:'Testnamn',title:'Sjuksköterska',quantity:2}]};
+ render(<AdminOrdersPage role="personal" orders={[order]} adminPassword="account:test"/>);
+ await waitFor(()=>expect(fetch).toHaveBeenCalled());
+ fireEvent.click(screen.getByText('Dokument'));
+ fireEvent.click(screen.getByRole('button',{name:'Internt korrektur'}));
+ const dialog=screen.getByRole('dialog',{name:'Internt korrektur TEST-1'});
+ expect(dialog.querySelector('[aria-label="Förhandsvisning magnetskylt 0613"]')).toHaveTextContent('Testnamn');
+ expect(dialog).toHaveTextContent('Sjuksköterska');
+ expect(dialog).toHaveTextContent('Antal: 2 st');
+});
+test('an archived project proof PDF opens directly from the order documents',async()=>{
+ const order={...mine,projectId:'project',approvedProof:{id:'draft-proof',version:'1.2',approval:'internal'}};
+ const viewer={location:{},close:jest.fn()};
+ const open=jest.spyOn(window,'open').mockReturnValue(viewer);
+ const route='/api/project-proofs/draft-proof/pdf';
+ URL.createObjectURL=jest.fn(()=> 'blob:project-proof');URL.revokeObjectURL=jest.fn();
+ fetch.mockImplementation(async url=>url===route?{ok:true,blob:async()=>new Blob(['%PDF-'],{type:'application/pdf'}),headers:{get:()=> 'application/pdf'}}:{ok:true,json:async()=>catalog});
+ try{
+  render(<AdminOrdersPage role="personal" orders={[order]} adminPassword="account:test"/>);
+  fireEvent.click(screen.getByText('Dokument'));
+  fireEvent.click(screen.getByRole('button',{name:'Projektkorrektur – PDF · v1.2'}));
+  await waitFor(()=>expect(viewer.location.href).toBe('blob:project-proof'));
+  expect(fetch).toHaveBeenCalledWith(route,expect.objectContaining({headers:{'x-admin-password':'account:test'}}));
+ }finally{open.mockRestore();}
+});
+test('internal order proofs fit four sign previews per page',()=>{
+ const order={...mine,cart:Array.from({length:5},(_,index)=>({id:String(index),articleNumber:'1701',badgeName:'Etsfoliering',pricingMode:'area',areaShape:'rectangle',areaWidthMm:675,areaHeightMm:1615+index,quantity:1}))};
+ render(<AdminOrdersPage role="personal" orders={[order]} adminPassword="account:test"/>);
+ fireEvent.click(screen.getByText('Dokument'));
+ fireEvent.click(screen.getByRole('button',{name:'Internt korrektur'}));
+ const pages=Array.from(screen.getByRole('dialog').querySelectorAll('.proof-page'));
+ expect(pages.map(page=>page.querySelectorAll('.proof-product').length)).toEqual([4,1]);
+ expect(pages[0]).toHaveTextContent('1 / 2');
 });
 
 test('Admin retains edit and planning actions',async()=>{

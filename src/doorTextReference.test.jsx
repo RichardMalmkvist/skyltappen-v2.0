@@ -30,3 +30,12 @@ test('Braille remains below the text and later article adjustments remain editab
  const edited={...p,doorSignTextConfig:{...p.doorSignTextConfig,line1LeftMm:18}};
  expect(normalizeDoorTextReference(edited)).toBe(edited);expect(edited.image).toBe('/my-photo.jpg');
 });
+
+test('all editable door formats share the corrected vertical defaults and preserve custom baselines',()=>{
+ for(const articleNumber of ['0601','0602','0603','0604','0607','0608','0610','0616','0620','custom']){
+  const product=normalizeDoorTextReference({articleNumber,previewType:'door_sign',doorSignTextConfig:{referenceVersion:1,line1BaselineMm:28,line2BaselineMm:54}});
+  expect(product.doorSignTextConfig).toMatchObject({line1BaselineMm:28.3,line2BaselineMm:51.8});
+ }
+ const custom=normalizeDoorTextReference({previewType:'door_sign',doorSignTextConfig:{referenceVersion:1,line1BaselineMm:25,line2BaselineMm:50}});
+ expect(custom.doorSignTextConfig).toMatchObject({line1BaselineMm:25,line2BaselineMm:50});
+});

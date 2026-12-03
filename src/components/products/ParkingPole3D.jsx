@@ -1,6 +1,6 @@
 import {useEffect,useRef} from 'react';
 import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {poleHeight} from '../../data/parkingPole';
 
 // True hollow tube: 60 mm outside, 51.6 mm inside, open ends.
@@ -23,7 +23,7 @@ export default function ParkingPole3D({form,onUnavailable}){
   const reset=()=>{if(!model)return;const size=new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()),distance=Math.max(size.y,size.x/camera.aspect)/(2*Math.tan(THREE.MathUtils.degToRad(16))*.72);controls.enableDamping=false;camera.position.set(distance*.15,distance*.08,distance);controls.target.set(0,0,0);controls.maxDistance=distance*4;controls.update();controls.enableDamping=true;draw();};
   try{
    renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);renderer.domElement.setAttribute('aria-label','3D-vy av galvaniserad stolpe. Dra för att rotera.');host.current.append(renderer.domElement);
-   controls=new OrbitControls(camera,renderer.domElement);controls.enablePan=false;controls.enableDamping=true;controls.addEventListener('change',draw);
+   controls=createProductOrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.addEventListener('change',draw);
    scene.add(new THREE.HemisphereLight(0xffffff,0x68737a,2));const light=new THREE.DirectionalLight(0xffffff,3);light.position.set(-2,3,5);scene.add(light);
    api.current={update:heightMm=>{disposeModel();model=createParkingPole(heightMm);scene.add(model);reset();},reset};
    observer=new ResizeObserver(()=>{if(disposed||host.current!==container)return;const w=container.clientWidth,h=container.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix();reset();});observer.observe(host.current);

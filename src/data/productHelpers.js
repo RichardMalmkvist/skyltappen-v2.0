@@ -1,5 +1,6 @@
 import { isDoubleSidedHangingSign } from "./hangingSignBackText";
 import {greenTargetsEnabled} from './hangingTargetRules';
+import {supportsHangingSplit} from './hangingSplit';
 import { isAreaPriced } from "./areaPricing";
 import { isPersonalDoorSign } from "./doorSignDimensions";
 import { supportsDoorSymbol } from "./doorSymbolHelpers";
@@ -62,6 +63,8 @@ function startCaseFromKey(value) {
 }
 
 export function hasBadgeField(product, fieldKey) {
+  if(fieldKey==='hangingSplit')return supportsHangingSplit(product);
+  if(fieldKey==='hangingTextHeightMm')return supportsHangingSplit(product)&&Number(product.hangingSignSizeMm||product.hangingSignRules?.widthMm)===1500;
   if(product?.previewType==="parking_sign")return ["customTextLine1","customTextLine2","quantity"].includes(fieldKey);
   if(product?.vinylText)return ['customText','vinylTextOptions','quantity'].includes(fieldKey);
   if(product?.hangingSignTextOnly)return ['customText','quantity','hangingSignSymbols'].includes(fieldKey);

@@ -14,7 +14,7 @@ function Editor({initial={},selected=article}){
 }
 afterEach(cleanup);
 test('Enter activates row two without a toggle, including an empty second row while typing',()=>{
- render(<Editor/>);const text=screen.getByRole('textbox');expect(text.tagName).toBe('TEXTAREA');
+ render(<Editor/>);const text=screen.getByRole('textbox',{name:'Text'});expect(text.tagName).toBe('TEXTAREA');
  expect(screen.queryByText(/Tryck Enter/)).toBeNull();expect(text).not.toHaveAttribute('aria-describedby');
  expect(screen.queryByRole('button',{name:/Andra textraden/})).not.toBeInTheDocument();
  fireEvent.change(text,{target:{value:'BLOD-\n'}});expect(text).toHaveValue('BLOD-\n');expect(latest.doorUseLine2).toBe(true);
@@ -27,12 +27,26 @@ test('Enter activates row two without a toggle, including an empty second row wh
 });
 test('Removing newline clears old row two and disables it in the saved production settings',()=>{
  render(<Editor initial={{customText:'BLOD-',customTextLine2:'CENTRALEN',doorUseLine2:true}}/>);
- const text=screen.getByRole('textbox');expect(text).toHaveValue('BLOD-\nCENTRALEN');
+ const text=screen.getByRole('textbox',{name:'Text'});expect(text).toHaveValue('BLOD-\nCENTRALEN');
  fireEvent.change(text,{target:{value:'BLODCENTRALEN'}});
  expect(latest).toMatchObject({customText:'BLODCENTRALEN',customTextLine2:'',doorUseLine2:false});
 });
-test('Paste is limited to two rows and respects the configured limit on each row',()=>{
+test('Paste is limited to three rows and respects the configured limit on each row',()=>{
  render(<Editor selected={{...article,fields:{customText:{enabled:true,maxLength:5}}}}/>);
- fireEvent.change(screen.getByRole('textbox'),{target:{value:'123456\r\nabcdef\r\nthird'}});
- expect(latest).toMatchObject({customText:'12345',customTextLine2:'abcde',doorUseLine2:true});
+ const text=screen.getByRole('textbox',{name:'Text'});
+ fireEvent.change(text,{target:{value:'123456\r\nabcdef\r\nthird\r\nfourth'}});
+ expect(text).toHaveValue('12345\nabcde\nthird');
+ const item=createFormCartItem(article,'badge',latest);
+ expect(item).toMatchObject({customText:'12345',customTextLine2:'abcde\nthird',doorUseLine2:true});
+});
+
+test('saves the supplemental line and its placement on the order',()=>{
+ render(<Editor initial={{customText:'Behandlingsrum',doorSideText:'Sårvård'}}/>);
+ const sideTextSwitch=screen.getByRole('switch',{name:'Text bredvid siffran'});
+ expect(sideTextSwitch).toBeChecked();
+ expect(screen.getByLabelText('Sidotext')).toHaveValue('Sårvård');
+ fireEvent.change(screen.getByLabelText('Textens placering'),{target:{value:'left'}});
+ expect(createFormCartItem(article,'badge',latest)).toMatchObject({doorSideText:'Sårvård',doorSideTextSide:'left'});
+ fireEvent.click(sideTextSwitch);
+ expect(createFormCartItem(article,'badge',latest)).toMatchObject({doorSideText:''});
 });

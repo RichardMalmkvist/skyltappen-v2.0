@@ -1,10 +1,11 @@
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {hangingFaceTexture} from './hangingFaceTexture';
 import {hangingSign3DLayout} from '../../data/hangingSign3D';
 import {hangingFaceAppearance} from '../../data/additionalHangingArticles';
+import {hangingStripeWidthMm} from '../../data/hangingSplit';
 
 function disposeModel(model) {
   const geometries = new Set(), materials = new Set();
@@ -52,9 +53,10 @@ function createModel(base, layout, textures) {
       panel.add(face);
     }
     if (!hangingFaceAppearance(product).isGreen && !hangingFaceAppearance(product,true).isGreen) {
-      const endGeometry = new THREE.BoxGeometry(.004,height,.0032);
+      const stripeWidth=hangingStripeWidthMm(product)/1000;
+      const endGeometry = new THREE.BoxGeometry(stripeWidth,height,.0032);
       const endMaterial = new THREE.MeshBasicMaterial({color:0x111111});
-      for (const x of [-width/2+.002,width/2-.002]) {
+      for (const x of [-(width-stripeWidth)/2,(width-stripeWidth)/2]) {
         const cap = new THREE.Mesh(endGeometry,endMaterial);
         cap.position.x = x;
         panel.add(cap);
@@ -126,10 +128,10 @@ export default function HangingSign3D({sourceRef,form,product,onUnavailable}) {
         fit(true);
       } else if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) {
         event.preventDefault();
-        const orbit = new THREE.Spherical().setFromVector3(camera.position);
+        const orbit = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
         orbit.theta += event.key === 'ArrowLeft' ? -.12 : event.key === 'ArrowRight' ? .12 : 0;
         orbit.phi += event.key === 'ArrowUp' ? -.12 : event.key === 'ArrowDown' ? .12 : 0;
-        camera.position.setFromSpherical(orbit.makeSafe());
+        camera.position.setFromSpherical(orbit.makeSafe()).add(controls.target);
         controls.update();
         schedule();
       }
@@ -145,8 +147,7 @@ export default function HangingSign3D({sourceRef,form,product,onUnavailable}) {
         renderer.domElement.setAttribute('aria-label','3D-vy av pendlade skyltar. Dra för att rotera, nyp för att zooma. Home återställer vyn.');
         renderer.domElement.addEventListener('keydown',handleKey);
         container.append(renderer.domElement);
-        controls = new OrbitControls(camera,renderer.domElement);
-        controls.enablePan = false;
+        controls = createProductOrbitControls(camera,renderer.domElement);
         controls.enableDamping = true;
         controls.dampingFactor = .12;
         controls.minDistance = .4;
@@ -237,7 +238,7 @@ export default function HangingSign3D({sourceRef,form,product,onUnavailable}) {
             const faceSource = stacked ? source?.querySelector('[data-hanging-stack-face="' + side + '"] ' + part) : source;
             const appearance = hangingFaceAppearance(product, side === 'back');
             return hangingFaceTexture(faceSource,side,{
-              signal, widthMm:size.width, heightMm:size.height, background:appearance.background, showEndStrips:!appearance.isGreen
+              signal, widthMm:size.width, heightMm:size.height, background:appearance.background, showEndStrips:!appearance.isGreen, stripeMm:hangingStripeWidthMm(product)
             });
           })
         ));

@@ -1,11 +1,15 @@
+import {Fragment} from 'react';
 import {hangingFaceAppearance} from '../../data/additionalHangingArticles';
 import ThreePanelDoorPreview from './ThreePanelDoorPreview';
 import {isThreePanelDoor} from '../../data/threePanelDoor';
-import {hangingTargetFields,hangingTargetLayout,hangingSymbolRatio} from "../../data/hangingTargetLayout";
+import {hangingTargetFields,hangingTargetLayout,hangingSymbolRatio,hangingTextClearance,hangingTextLine,hangingDoubleTextLines} from "../../data/hangingTargetLayout";
+import {getHangingSplitFace,hangingSplitLayout,hangingStripeWidthMm} from "../../data/hangingSplit";
+import {hangingTextHeightMm} from "../../data/hangingTextSize";
+import {hangingRowsMm} from "../../data/hangingRows";
 import WhiteboardDrawing from "./WhiteboardDrawing";
 import DoorPhotoSurface,{DoorPhotoBlankWhiteboard} from "./DoorPhotoSurface";
 import SlidingRoomSignPreview from './SlidingRoomSignPreview';
-import {normalizeDoorTextReference,getDoorTextPlacement} from '../../data/doorTextReference';
+import {normalizeDoorTextReference,getDoorTextPlacement,getDoorSideTextPlacement} from '../../data/doorTextReference';
 import {getDoorPhotoProfile,photoWhiteboardArea} from "../../data/doorPhotoPreview";
 import {getWhiteboardDemoArea} from "../../data/whiteboardDemo";
 import ParkingSignPreview from "./ParkingSignPreview";
@@ -36,7 +40,7 @@ import { getDoorSignPreviewDimensions, isPersonalDoorSign } from "../../data/doo
 import { supportsDoorSymbol, getDoorSymbolConfig } from "../../data/doorSymbolHelpers";
 import { supportsDoorNumber, getDoorNumberConfig } from "../../data/doorNumberHelpers";
 import DoorSignAutoFitText from "./DoorSignAutoFitText";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "../../data/professionHelpers";
 import { isProfessionProductType } from "../../data/productHelpers";
 import { getProductById } from "../../data/products";
@@ -1046,7 +1050,13 @@ function renderSingleHangingSign({
   );
 }
 
-export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, back = false, suspension = true, backLabel = true }) {
+export function renderMeasuredHangingFace(props) {
+  return <MeasuredHangingFace {...props}/>;
+}
+
+function MeasuredHangingFace({ badge, productForm, maxWidth, mini, back = false, suspension = true, backLabel = true }) {
+  const faceRef=useRef(null),textRef=useRef(null);
+  const [clearance,setClearance]=useState({textShift:0,symbolShift:0,overlap:false});
   const textOnly=Boolean(badge?.hangingSignTextOnly);
   const rules = badge?.hangingSignRules || {};
   const widthMm = Number(badge?.hangingSignSizeMm || rules.widthMm || 1500);
@@ -1060,8 +1070,10 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
   const targetOptions=hangingTargetFields(faceForm);
   const preview=getHangingSignPreviewValues(faceForm);
   const textMode = getHangingSignTextMode(badge, productForm);
+  const double=textMode==="double";
+  const {centers:rowCenters}=hangingRowsMm(widthMm,heightMm,double);
   // Fasta produktionsmått: texten ska aldrig auto-krympa i previewn.
-  const textHeightMm = widthMm >= 1500 ? 70 : 40;
+  const textHeightMm = hangingTextHeightMm(widthMm,productForm);
   // Skyltarnas angivna texthöjd avser den synliga teckenhöjden, inte CSS-font-size.
   // Arial har en versalhöjd på ungefär 71,5 % av em-rutan, så font-size behöver
   // kompenseras för att 70/40 mm faktiskt ska motsvara synlig teckenhöjd i previewn.
@@ -1074,20 +1086,11 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
   const arrowWidthPx = arrowWidthMm * pxPerMm;
   const arrowHeightPx = arrowHeightMm * pxPerMm;
   const arrowEdgePx = Number(rules.arrowEdgeMm || 30) * pxPerMm;
-  // Keep double-line arrows beside the upper line, with a small optical
-  // adjustment downwards to center them against the visible letters.
-  const arrowReferenceHeightMm = textMode === "double"
-    ? Math.min(heightMm, widthMm >= 1500 ? 140 : 93)
-    : heightMm;
-  const arrowTopMm = (arrowReferenceHeightMm - arrowHeightMm) / 2 + (textMode === "double" ? 8 : 0);
-  const arrowTopPx = arrowTopMm * pxPerMm;
-  // 1000 mm-skyltar med två textrader behöver lite mer luft mellan raderna.
-  // 1500 mm-varianten lämnas oförändrad.
-  const doubleLineGapPx = widthMm >= 1500 ? 0 : (5 * pxPerMm);
+  const arrowTopPx = (rowCenters[0]-arrowHeightMm/2)*pxPerMm;
   const doubleLineHeight = widthMm >= 1500 ? 1.02 : 1.08;
   // Snap the scaled 4 mm end strips to full CSS pixels so opposite edges
   // have the same rasterized thickness, even when the centered sign is fractional.
-  const sideStripePx = Math.max(1, Math.round(Number(rules.sideStripeMm || 4) * pxPerMm));
+  const sideStripePx = Math.max(2.5, Math.round(hangingStripeWidthMm(badge) * pxPerMm));
   const appearance=hangingFaceAppearance(badge,back);
   const isGreenHangingSign=appearance.isGreen;
   const isWhiteHangingSign = !isGreenHangingSign&&!textOnly;
@@ -1095,6 +1098,8 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
   // Green signs always use white lettering, including older saved project articles.
   const foregroundColor=appearance.foreground;
   const artworkFor=id=>(productForm.hangingSignSymbolAssets||[]).find(asset=>asset.id===id)||getHangingSignSymbolById(id);
+  const split=getHangingSplitFace(badge,productForm,back);
+  const splitLayout=split&&hangingSplitLayout(badge,split,artworkFor,{back,form:productForm});
   const symbolIds = isGreenHangingSign ? (greenTargetsEnabled(badge)?(preview.symbolIds||[]).filter(id=>hangingSymbolKind(artworkFor(id)||{id})==='target'):[]) : (preview.symbolIds || []);
 
   let leftDirection = preview.leftArrowDirection;
@@ -1107,12 +1112,41 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
   }
 
   const symbolLayout=hangingTargetLayout(badge,faceForm,symbolIds.map(id=>{const asset=artworkFor(id)||{id};return {...asset,id,ratio:hangingSymbolRatio(asset)};}),{strict:false});
-  const textStartPx=symbolLayout.textStart*pxPerMm;
+  const textLines=textMode==='double'?hangingDoubleTextLines(faceForm,symbolLayout.occupiedRows)
+    .map((line,index)=>line||(symbolLayout.occupiedRows.includes(index+1)?'':'Egen text')):[hangingTextLine(preview.text)||'Egen text'];
+  const textStartPx=(symbolLayout.textStart+clearance.textShift)*pxPerMm;
   const reserveForRightArrow=rightDirection!=="none"?(arrowEdgePx+arrowWidthPx+14):0;
   const textRightLimit=Math.max((widthMm-symbolLayout.textRight)*pxPerMm,reserveForRightArrow,18);
   const textWidth=Math.max(1,targetWidth-textStartPx-textRightLimit);
+  const edgeMm=Number(rules.arrowEdgeMm)||30;
+  const stripeMargin=hangingStripeWidthMm(badge)+10;
+  const minimumTextStart=Math.max(stripeMargin,leftDirection&&leftDirection!=='none'?edgeMm+arrowWidthMm+10:0);
+  const maximumSymbolRight=widthMm-Math.max(stripeMargin,rightDirection&&rightDirection!=='none'?edgeMm+arrowWidthMm+10:0);
+  const symbolGap=Number(rules.symbolGapMm)||5;
 
-  function MeasuredArrow({ side, direction }) {
+  useLayoutEffect(()=>{
+    let cancelled=false;
+    const measure=()=>{
+      if(cancelled)return;
+      const face=faceRef.current?.getBoundingClientRect();
+      const rows=[];
+      if(face?.width&&face.height&&textRef.current&&symbolLayout.items.some(item=>!item.left)){
+        const scaleX=face.width/widthMm,scaleY=face.height/heightMm;
+        for(const node of textRef.current.children){
+          const bounds=node.getBoundingClientRect();
+          if(node.textContent)rows.push({right:bounds.width/scaleX,top:(bounds.top-face.top)/scaleY,bottom:(bounds.bottom-face.top)/scaleY});
+        }
+      }
+      const next=hangingTextClearance({rows,items:symbolLayout.textItems,start:symbolLayout.textStart,
+        minStart:minimumTextStart,maxRight:maximumSymbolRight,gap:symbolGap,back});
+      setClearance(previous=>Math.abs(previous.textShift-next.textShift)<.001&&Math.abs(previous.symbolShift-next.symbolShift)<.001&&previous.overlap===next.overlap?previous:next);
+    };
+    measure();
+    document.fonts?.ready.then(measure);
+    return ()=>{cancelled=true;};
+  },[symbolLayout,widthMm,heightMm,minimumTextStart,maximumSymbolRight,symbolGap,back]);
+
+  function MeasuredArrow({ side, direction, splitBox }) {
     if (!direction || direction === "none") return null;
     const arrow = getHangingSignArrowByDirection(direction);
     const large = widthMm >= 1500 && arrow;
@@ -1120,7 +1154,7 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
     const height = large && (direction === "up" || direction === "down") ? arrowWidthPx : arrowHeightPx;
     const commonStyle = {
       position: "absolute",
-      top: arrowTopPx + (arrowHeightPx - height) / 2,
+      top: (splitBox ? splitBox.y*pxPerMm : arrowTopPx) + (arrowHeightPx - height) / 2,
       left: side === "left" ? arrowEdgePx : "auto",
       right: side === "right" ? arrowEdgePx : "auto",
       width: arrowWidthPx,
@@ -1139,53 +1173,69 @@ export function renderMeasuredHangingFace({ badge, productForm, maxWidth, mini, 
   }
 
   return (
-    <div data-hanging-face={back?"back":"front"} style={{ width: targetWidth, height: targetHeight, position: "relative", background: backgroundColor, border: "none", boxShadow: isWhiteHangingSign ? "inset 0 1px 0 #111111, inset 0 -1px 0 #111111" : "none", boxSizing: "border-box" }}>
+    <div ref={faceRef} data-hanging-face={back?"back":"front"} data-hanging-outline={isWhiteHangingSign?"":undefined} style={{ width: targetWidth, height: targetHeight, position: "relative", background: backgroundColor, border: "none", boxShadow: isWhiteHangingSign ? "inset 0 var(--jsf-hanging-outline, 1px) 0 #111111, inset 0 calc(-1 * var(--jsf-hanging-outline, 1px)) 0 #111111" : "none", boxSizing: "border-box" }}>
       {!textOnly&&suspension&&<div style={{ position: "absolute", left: targetWidth * .08, top: -Math.max(10, targetHeight * .35), height: Math.max(12, targetHeight * .35), borderLeft: "1px solid #555" }} />}
       {!textOnly&&suspension&&<div style={{ position: "absolute", right: targetWidth * .08, top: -Math.max(10, targetHeight * .35), height: Math.max(12, targetHeight * .35), borderLeft: "1px solid #555" }} />}
-      {isWhiteHangingSign ? <div className="jsf-hanging-end-strip" aria-hidden="true" style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: Math.max(2.5, sideStripePx), background: "#000", zIndex: 3 }} /> : null}
-      {isWhiteHangingSign ? <div className="jsf-hanging-end-strip" aria-hidden="true" style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: Math.max(2.5, sideStripePx), background: "#000", zIndex: 3 }} /> : null}
+      {isWhiteHangingSign ? <div className="jsf-hanging-end-strip" data-hanging-edge="left" aria-hidden="true" style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: sideStripePx, background: "#000", zIndex: 3 }} /> : null}
+      {isWhiteHangingSign ? <div className="jsf-hanging-end-strip" data-hanging-edge="right" aria-hidden="true" style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: sideStripePx, background: "#000", zIndex: 3 }} /> : null}
       {badge.hangingSignDivider&&<div data-hanging-divider aria-hidden="true" style={{position:"absolute",left:0,right:0,top:"50%",height:Math.max(.5,pxPerMm),background:foregroundColor}}/>}
-      {!targetOptions.hangingSignWithoutText&&<div
+      {splitLayout&&<>
+        <div data-hanging-center-stripe aria-hidden="true" style={{position:'absolute',left:`${splitLayout.dividerMm/splitLayout.width*100}%`,transform:'translateX(-50%)',top:0,bottom:0,width:sideStripePx,background:isWhiteHangingSign?'#000':foregroundColor}}/>
+        {splitLayout.halves.map(half=><Fragment key={half.side}>
+          <MeasuredArrow side={half.side} direction={half.arrow} splitBox={half.arrowBox}/>
+          {half.symbols.map(item=>item.image&&<img key={item.id} src={item.image} alt={item.name||'Symbol'} data-target-row={item.row||undefined} style={{position:'absolute',left:item.x*pxPerMm,top:item.y*pxPerMm,width:item.width*pxPerMm,height:item.height*pxPerMm,objectFit:'contain'}}/>)}
+          {half.lines.map((line,index)=>{
+            if(!line)return null;
+            const top=rowCenters[index]*pxPerMm;
+            const bounds=half.textBounds[index];
+            return <div key={index} data-hanging-split-text data-text-row={index+1} title={line} style={{position:'absolute',left:bounds.left*pxPerMm,top,transform:'translateY(-50%)',width:Math.max(0,bounds.right-bounds.left)*pxPerMm,overflow:'hidden',whiteSpace:'pre',textAlign:bounds.align,fontFamily:'Arial, sans-serif',fontSize:textFontSizePx,fontWeight:widthMm>=1500?400:700,lineHeight:double?doubleLineHeight:1,color:foregroundColor}}>{line}</div>;
+          })}
+        </Fragment>)}
+        {splitLayout.halves.some(half=>half.error)&&<span role="alert" style={{position:'absolute',top:'100%',left:0,fontSize:11,color:'#b42318'}}>{splitLayout.halves.find(half=>half.error).error}</span>}
+      </>}
+      {!splitLayout&&!targetOptions.hangingSignWithoutText&&<div ref={textRef}
         style={{
           position: "absolute",
           left: textStartPx,
-          top: "50%",
-          transform: "translateY(-50%)",
+          top: double?0:"50%",
+          transform: double?undefined:"translateY(-50%)",
           width: textWidth,
-          minHeight: textMode === "double"
-            ? Math.max((textFontSizePx * doubleLineHeight * 2) + doubleLineGapPx, 32)
-            : Math.max(textFontSizePx * 1.15, textVisibleHeightPx * 1.35, 24),
+          minHeight: double?targetHeight:Math.max(textFontSizePx * 1.15, textVisibleHeightPx * 1.35, 24),
           display: "flex",
           flexDirection: "column",
           justifyContent: "center",
           alignItems: "flex-start",
-          gap: textMode === "double" ? doubleLineGapPx : 0,
           overflow: "visible",
         }}
-        title={textMode === "double" ? `${preview.textLine1}${preview.textLine2 ? ` / ${preview.textLine2}` : ""}` : preview.text}
+        title={textLines.filter(Boolean).join(' / ')}
       >
-        {(textMode === "double" ? [preview.textLine1, preview.textLine2] : [preview.text]).map((line, index) => (
+        {textLines.map((line, index) => (
           <div
             key={index}
+            data-text-row={index+1}
             style={{
+              position:double?"absolute":undefined,
+              top:double?rowCenters[index]*pxPerMm:undefined,
+              transform:double?"translateY(-50%)":undefined,
               fontFamily: "Arial, sans-serif",
               fontSize: textFontSizePx,
               fontWeight: widthMm >= 1500 ? 400 : 700,
               lineHeight: textMode === "double" ? doubleLineHeight : 1,
               color: foregroundColor,
-              whiteSpace: "nowrap",
+              whiteSpace: "pre",
               flexShrink: 0,
-              minHeight: textMode === "double" ? textVisibleHeightPx : undefined,
             }}
           >
-            {line || "Egen text"}
+            {line}
           </div>
         ))}
       </div>}
-      <MeasuredArrow side="left" direction={leftDirection} />
-      <MeasuredArrow side="right" direction={rightDirection} />
-      {symbolLayout.items.map(item=>item.image?<img key={item.id} src={item.image} alt={item.name||"Symbol"} data-target-row={item.row} style={{position:'absolute',left:item.x*pxPerMm,top:item.y*pxPerMm,width:item.width*pxPerMm,height:item.height*pxPerMm,objectFit:'contain',display:'block'}}/>:null)}
-      {symbolLayout.error&&<span role="alert" style={{position:'absolute',top:'100%',left:0,fontSize:11,color:'#b42318'}}>{symbolLayout.error}</span>}
+      {!splitLayout&&<>
+        <MeasuredArrow side="left" direction={leftDirection} />
+        <MeasuredArrow side="right" direction={rightDirection} />
+        {symbolLayout.items.map(item=>item.image?<img key={item.id} src={item.image} alt={item.name||"Symbol"} data-target-row={item.row} style={{position:'absolute',left:(item.x+(item.left?0:clearance.symbolShift))*pxPerMm,top:item.y*pxPerMm,width:item.width*pxPerMm,height:item.height*pxPerMm,objectFit:'contain',display:'block'}}/>:null)}
+        {(symbolLayout.error||clearance.overlap)&&<span role="alert" style={{position:'absolute',top:'100%',left:0,fontSize:11,color:'#b42318'}}>{symbolLayout.error||'Korta texten eller välj färre symboler eller målpunkter.'}</span>}
+      </>}
       {back && !mini && backLabel ? <span style={{ position: "absolute", right: 8, bottom: 5, fontSize: 8, color: "#8b938f", letterSpacing: ".08em" }}>BAKSIDA</span> : null}
     </div>
   );
@@ -1205,7 +1255,8 @@ function renderMeasuredHangingSignPreview(badge, productForm, maxWidth, mini) {
 
 function renderHangingSignPreview(badgeId, productForm, maxWidth, mini, product = null) {
   const badge = product || getBadgeById(badgeId) || productForm;
-  if (badge?.hangingSignRules || badge?.hangingSignPreset) {
+  if (badge?.hangingSignRules || badge?.hangingSignPreset || getHangingSplitFace(badge,productForm) ||
+      (hasTwoHangingSides(badge)&&getHangingSplitFace(badge,productForm,true))) {
     return renderMeasuredHangingSignPreview(badge, productForm, maxWidth, mini);
   }
   const config = getHangingSignVariantConfig(badgeId, badge, productForm);
@@ -1391,6 +1442,17 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
   const templateSrc = sourceProduct?.doorSignPreviewImage || sourceProduct?.image || getDoorSignTemplateSrc(badgeId);
   const preview = getDoorSignPreviewValues(productForm, layout.config);
   const numberClipId = `doorNumberClip-${String(badgeId || "preview").replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const sideTextClipId = numberClipId.replace('Number','SideText');
+  const numberOnRight=productForm?.doorNumberSide==='right';
+  const numberMaxWidth=Math.max(1,Math.min(80,172-(numberOnRight?numberConfig.rightMm:numberConfig.leftMm)));
+  const obstacles=[];
+  if(supportsDoorNumber(sourceProduct)&&productForm?.doorUseNumber&&productForm?.doorNumber){
+    const width=Math.min(numberMaxWidth,String(productForm.doorNumber).length*numberConfig.textHeightMm/.715*.62);
+    obstacles.push({kind:'number',side:numberOnRight?'right':'left',x:numberOnRight?186-numberConfig.rightMm-width:6+numberConfig.leftMm,y:3.525+numberConfig.topMm,width,height:numberConfig.textHeightMm});
+  }
+  if(supportsDoorSymbol(sourceProduct)&&productForm?.doorUseSymbol&&doorSymbolImage)obstacles.push({side:productForm.doorSymbolSide==='left'?'left':'right',x:productForm.doorSymbolSide==='left'?6+symbolConfig.leftMm:186-symbolConfig.rightMm-symbolConfig.sizeMm,y:3.525+symbolConfig.topMm,width:symbolConfig.sizeMm,height:symbolConfig.sizeMm});
+  const braille=["whiteboard","tactile"].includes(layout.config.layoutMode);
+  const sideText=getDoorSideTextPlacement(layout.config,productForm,{obstacles,braille});
 
   const previewWidth = mini
     ? Math.min(maxWidth || 240, 240)
@@ -1539,14 +1601,7 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
             {isPersonalDoorSign(sourceProduct) ? (() => {
               const color=layout.config.color||"#111111";
               const clipId=`doorTextClip-${String(badgeId||"preview").replace(/[^a-zA-Z0-9_-]/g,"")}`;
-              const obstacles=[];
-              if(supportsDoorNumber(sourceProduct)&&productForm?.doorUseNumber&&productForm?.doorNumber){
-                const width=Math.min(80,String(productForm.doorNumber).length*numberConfig.textHeightMm/.715*.62);
-                obstacles.push({x:productForm.doorNumberSide==='right'?186-numberConfig.rightMm-width:6+numberConfig.leftMm,y:3.525+numberConfig.topMm,width,height:numberConfig.textHeightMm});
-              }
-              if(supportsDoorSymbol(sourceProduct)&&productForm?.doorUseSymbol&&doorSymbolImage)obstacles.push({x:productForm.doorSymbolSide==='left'?6+symbolConfig.leftMm:186-symbolConfig.rightMm-symbolConfig.sizeMm,y:3.525+symbolConfig.topMm,width:symbolConfig.sizeMm,height:symbolConfig.sizeMm});
-              const braille=["whiteboard","tactile"].includes(layout.config.layoutMode);
-              const placement=getDoorTextPlacement(layout.config,preview,{obstacles,braille});
+              const placement=getDoorTextPlacement(layout.config,preview,{obstacles,braille,sideText});
               return <svg width={layout.width} height={layout.height} viewBox={`0 0 192 ${overlayHeightMm}`} preserveAspectRatio="none" style={{position:"absolute",inset:0,overflow:"visible"}}>
                 <defs><clipPath id={clipId}><rect x="6" y="3.525" width="180" height="86.7"/></clipPath></defs>
                 <DoorSignAutoFitText color={color} clipId={clipId} lines={placement.heading}/>
@@ -1559,16 +1614,10 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
               // Allt ligger i skyltens verkliga 192 x 93,75 mm-koordinatsystem.
               const whiteX = 6;
               const whiteY = 3.525;
-              const line1X = whiteX + (Number(layout.config.line1LeftMm) || 0);
-              const line2X = line1X;
-              const capRatio = 0.715;
-              const line1FontSize = (Number(layout.config.line1TextHeightMm) || 15.5) / capRatio;
-              const line2FontSize = line1FontSize;
-              const line1BaselineMm = Number(layout.config.line1BaselineMm) || 27.5;
-              const line2BaselineMm = Number(layout.config.line2BaselineMm) || 47.5;
               const text1 = preview.textLine1 || "EGEN TEXT";
               const text2 = productForm?.doorUseLine2 ? (preview.textLine2 || "") : "";
               const brailleSource = [text1, text2].filter(Boolean).join(" ");
+              const {heading} = getDoorTextPlacement(layout.config,{heading:text1,extra:text2},{braille:true,sideText});
               const clipId = `tactileTextClip-${String(badgeId || "preview").replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
               return (
@@ -1584,10 +1633,7 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
                       <rect x={whiteX} y={whiteY} width="180" height="86.7" />
                     </clipPath>
                   </defs>
-                  <DoorSignAutoFitText color={layout.config.color || "#111111"} clipId={clipId} lines={[
-                    { text: text1, x: line1X, y: whiteY + line1BaselineMm, fontSize: line1FontSize },
-                    ...(text2 ? [{ text: text2, x: line2X, y: whiteY + line2BaselineMm, fontSize: line2FontSize, maxWidth: Math.max(1, 170 - line2X) }] : [])
-                  ]} />
+                  <DoorSignAutoFitText color={layout.config.color || "#111111"} clipId={clipId} lines={heading} />
                   <TactileBrailleMarks value={brailleSource} config={layout.config} color={layout.config.color || "#111111"}/>
                 </svg>
               );
@@ -1596,20 +1642,12 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
               // textplacering som övriga dörrskyltar. Själva bakgrunden kan
               // fortfarande vara artikelns produkt-/previewbild.
               const capRatio = 0.715;
-              const x1 = 6 + (Number(layout.config.line1LeftMm) || 0);
-              const x2 = x1;
-              const y1 = 3.525 + (Number(layout.config.line1BaselineMm) || 27.5);
-              const y2 = 3.525 + (Number(layout.config.line2BaselineMm) || 47.5);
-              const f1 = (Number(layout.config.line1TextHeightMm) || 15.5) / capRatio;
-              const f2 = f1;
+              const {heading} = getDoorTextPlacement(layout.config,{heading:preview.textLine1,extra:preview.textLine2},{sideText});
               const clipId = `simpleDoorTextClip-${String(badgeId || "preview").replace(/[^a-zA-Z0-9_-]/g, "")}`;
               return (
                 <svg width={layout.width} height={layout.height} viewBox={`0 0 192 ${overlayHeightMm}`} preserveAspectRatio="none" style={{position:"absolute",inset:0,overflow:"visible"}}>
                   <defs><clipPath id={clipId}><rect x="6" y="3.525" width="180" height="86.7"/></clipPath></defs>
-                  <DoorSignAutoFitText color={layout.config.color || "#222"} clipId={clipId} fontWeight={Number(layout.config.fontWeight) || 400} lines={[
-                    { text: preview.textLine1, x: x1, y: y1, fontSize: f1 },
-                    ...(preview.textLine2 ? [{ text: preview.textLine2, x: x2, y: y2, fontSize: f2 }] : [])
-                  ]} />
+                  <DoorSignAutoFitText color={layout.config.color || "#222"} clipId={clipId} fontWeight={Number(layout.config.fontWeight) || 400} lines={heading} />
                   {["whiteboard","room_number_status"].includes(layout.config.layoutMode) ? (
                     <TactileBrailleMarks value={[preview.textLine1,preview.textLine2].filter(Boolean).join(" ")} config={layout.config} color={layout.config.color || "#222222"}/>
                   ) : null}
@@ -1619,6 +1657,10 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
                 </svg>
               );
             })()}
+            {sideText && <svg width={layout.width} height={layout.height} viewBox={`0 0 192 ${overlayHeightMm}`} preserveAspectRatio="none" style={{position:"absolute",inset:0}}>
+              <defs><clipPath id={sideTextClipId}><rect x="6" y="3.525" width="180" height="86.7"/></clipPath></defs>
+              <DoorSignAutoFitText color={layout.config.color || "#111"} clipId={sideTextClipId} lines={[sideText]}/>
+            </svg>}
             {supportsDoorSymbol(sourceProduct) && productForm?.doorUseSymbol && doorSymbolImage ? <svg width={layout.width} height={layout.height} viewBox={`0 0 192 ${overlayHeightMm}`} preserveAspectRatio="none" style={{position:"absolute",inset:0,pointerEvents:"none"}} aria-label="Symbol på dörrskylt">
               <image href={doorSymbolImage} x={productForm.doorSymbolSide==="left"?6+symbolConfig.leftMm:186-symbolConfig.rightMm-symbolConfig.sizeMm} y={3.525+symbolConfig.topMm} width={symbolConfig.sizeMm} height={symbolConfig.sizeMm} preserveAspectRatio="xMidYMid meet"/>
             </svg> : null}
@@ -1627,10 +1669,11 @@ function renderDoorSignPreview(badgeId, productForm, maxWidth, mini, product = n
                 <defs><clipPath id={numberClipId}><rect x="6" y="3.525" width="180" height="86.7" /></clipPath></defs>
                 <DoorSignAutoFitText color={layout.config.color || "#111"} clipId={numberClipId} fontWeight={700} lines={[{
                   text: String(productForm.doorNumber),
-                  x: productForm.doorNumberSide === "right" ? 186 - numberConfig.rightMm : 6 + numberConfig.leftMm,
+                  x: numberOnRight ? 186 - numberConfig.rightMm : 6 + numberConfig.leftMm,
                   y: 3.525 + numberConfig.topMm + numberConfig.textHeightMm,
-                  fontSize: numberConfig.textHeightMm / .715, maxWidth: Math.max(1, Math.min(80, 172 - (productForm.doorNumberSide === "right" ? numberConfig.rightMm : numberConfig.leftMm))),
-                  textAnchor: productForm.doorNumberSide === "right" ? "end" : "start"
+                  fontSize: numberConfig.textHeightMm / .715, maxWidth: numberMaxWidth,
+                  textAnchor: numberOnRight ? "end" : "start",
+                  keepBaseline: Boolean(sideText)
                 }]} />
               </svg>
             ) : null}

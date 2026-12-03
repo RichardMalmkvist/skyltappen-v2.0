@@ -35,6 +35,31 @@ test('selection freezes only chosen standard/custom signs, original bytes and qu
  const files=(await api('GET',`/api/project-proofs/${proof.id}/files`,null,'staff')).data.files;assert.equal(files.length,2);assert.equal(files[0].kind,'production');assert.match((await api('GET',`/api/project-proofs/${proof.id}/files/s/production`,null,'staff')).data,/#ddcc00/);assert.equal((await api('GET',`/api/project-proofs/${proof.id}/files`,null,'buyer')).status,403);
  assert.match(Buffer.from((await store.readDocument(proof.id)).assets[0].production.data,'base64').toString(),/#ddcc00/);
 }));
+test('an uploaded SVG is archived as native PDF curves from the frozen visual source',()=>fixture(async({prepare,api,project,storage})=>{
+ const {createSignArtworkStore}=require('./signArtwork');
+ const svg='<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 100 50"><path d="M0 0 Q30 50 90 40Z" fill="#ff0000"/></svg>';
+ const updated=await createSignArtworkStore(storage).save({name:'Motiv.svg',dataUrl:'data:image/svg+xml;base64,'+Buffer.from(svg).toString('base64')});
+ project.signs[1].configuration={dibondSign:{widthMm:100,heightMm:50,uploadedArtwork:updated}};
+ const {data:{proof}}=await prepare({selectedSignKeys:['c']});
+ const bounds={x:.2,y:.2,w:.6,h:.35};
+ const descriptionText=[[{text:'Format: 100 × 50 mm',x:.67,y:.6,w:.12,size:.013,bold:false},{text:'Entré – 1 st',x:.67,y:.63,w:.10,size:.014,bold:true}]];
+ const payload={pages:[page],showPrices:true,artwork:[{signKey:'c',signKeys:['c'],image:picture}],vectorArt:[{signKey:'c',id:updated.id,page:0,...bounds,outline:{...bounds,radius:0}}],descriptionText};
+ const route=`/api/project-proofs/${proof.id}/pdf`;
+ const bad={...payload,vectorArt:[{...payload.vectorArt[0],id:'other'}]};
+ assert.equal((await api('POST',route,bad)).status,400);
+ assert.equal((await api('POST',route,{...payload,descriptionText:[[{...descriptionText[0][0],x:2}]]})).status,400);
+ assert.equal((await api('POST',route,payload)).status,200);
+ const pdf=await api('GET',route);
+ const {getDocument,OPS}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+ const task=getDocument({data:new Uint8Array(pdf.data)});
+ try{
+  const doc=await task.promise,pdfPage=await doc.getPage(1),list=await pdfPage.getOperatorList();
+  assert.ok(list.fnArray.includes(OPS.paintImageXObject));
+  assert.ok(list.fnArray.filter(op=>op===OPS.constructPath).length>2);
+  assert.ok(list.argsArray.some((args,index)=>list.fnArray[index]===OPS.setLineWidth&&args[0]===.18));
+  assert.deepEqual((await pdfPage.getTextContent()).items.map(item=>item.str).filter(Boolean),descriptionText[0].map(line=>line.text));
+ }finally{await task.destroy();}
+}));
 test('separate proofs get unique numbers; draft reopen and request idempotency do not consume new numbers',()=>fixture(async({prepare,api})=>{
  const first=await prepare({requestId:'one'}),again=await prepare({requestId:'one'});assert.equal(first.data.proof.id,again.data.proof.id);
  const second=await prepare();assert.notEqual(second.data.proof.proofNumber,first.data.proof.proofNumber);

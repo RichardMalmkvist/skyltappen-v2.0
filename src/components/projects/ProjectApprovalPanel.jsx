@@ -26,7 +26,7 @@ async function frozenSymbols(project,headers){
  return assets;
 }
 
-export default function ProjectApprovalPanel({project,adminPassword,role,initialProofId,openRequest,catalog={articles:[]}}){
+export default function ProjectApprovalPanel({project,adminPassword,role,initialProofId,openRequest,onOrderSaved,catalog={articles:[]}}){
  const [proofs,setProofs]=useState([]),[version,setVersion]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[document,setDocument]=useState(null),[quote,setQuote]=useState(null),[viewed,setViewed]=useState(null),[confirmed,setConfirmed]=useState(false);
  const [originals,setOriginals]=useState(null);
  const [initialLoading,setInitialLoading]=useState(true);
@@ -69,6 +69,12 @@ export default function ProjectApprovalPanel({project,adminPassword,role,initial
  async function send({showPrices}){
   await api(`/api/project-proofs/${document.proof.id}/send`,'POST',{showPrices});
   setActiveProofId(document.proof.id);setBaseId(null);setSelectedKeys(null);setDocument(null);setVersion('');setNotice(`Korrektur ${document.proof.proofNumber||''} version ${document.proof.version} har skickats till ${document.proof.recipientEmail}. Notisen visas när beställaren loggar in med ett godkänt konto.`);await load();
+ }
+ async function saveToOrder(){
+  const data=await api(`/api/projects/${encodeURIComponent(project.id)}/create-order`,'POST',{proofId:document.proof.id});
+  setDocument(null);
+  setNotice(`Korrektur version ${document.proof.version} finns nu under Dokument på order ${data.order.orderNumber}.`);
+  await Promise.all([load(),onOrderSaved?.()]);
  }
  async function open(proof,kind){await act(async()=>{
   const data=await api(`/api/project-proofs/${proof.id}`);
@@ -146,7 +152,7 @@ export default function ProjectApprovalPanel({project,adminPassword,role,initial
    </div>
   </section>}
   {previous.length>0&&<details className="project-approval-disclosure"><summary>Tidigare versioner ({previous.length})</summary>{previous.map(proof=><div className="project-approval-history" key={proof.id}><span>{proof.version} · {status(proof)}{proof.approvedAt?` · Godkänt ${when(proof.approvedAt)}`:''}</span><button className="project-secondary" disabled={busy} onClick={()=>open(proof,'proof')}>Visa korrektur</button><button className="project-secondary" disabled={busy} onClick={()=>open(proof,'quote')}>Visa offert</button><ProofComments proof={proof}/></div>)}</details>}
-  {document&&<ProjectProofModal key={document.proof.id} project={document.snapshot.project} catalog={document.snapshot.catalog} adminPassword={adminPassword} artwork={document.snapshot.artwork} onArchive={async payload=>{const saved=await api(`/api/project-proofs/${document.proof.id}/pdf`,'POST',payload);return saved.proof.pdf;}} publication={{...document.proof,createdAt:document.snapshot.createdAt}} onSignFeedback={role==="bestallare"&&document.proof.current&&["pending","changes_requested"].includes(document.proof.status)?signFeedback:undefined} onReady={()=>setViewed(document.proof.id)} onPublish={document.proof.status==='draft'&&admin?send:undefined} onClose={()=>{setDocument(null);load().catch(error=>setError(error.message));}}/>}
+  {document&&<ProjectProofModal key={document.proof.id} project={document.snapshot.project} catalog={document.snapshot.catalog} adminPassword={adminPassword} artwork={document.snapshot.artwork} onArchive={async payload=>{const saved=await api(`/api/project-proofs/${document.proof.id}/pdf`,'POST',payload);return saved.proof.pdf;}} publication={{...document.proof,createdAt:document.snapshot.createdAt}} onSignFeedback={role==="bestallare"&&document.proof.current&&["pending","changes_requested"].includes(document.proof.status)?signFeedback:undefined} onReady={()=>setViewed(document.proof.id)} onPublish={document.proof.status==='draft'&&admin?send:undefined} onSaveToOrder={admin&&['draft','pending'].includes(document.proof.status)&&(document.proof.archiveRequired||document.proof.pdf)?saveToOrder:undefined} existingOrder={Boolean(project.orderId)} onClose={()=>{setDocument(null);load().catch(error=>setError(error.message));}}/>}
   {quote&&<OrderAcknowledgementModal order={quote} variant="quote" onClose={()=>setQuote(null)}/>}
  </section>;
 }

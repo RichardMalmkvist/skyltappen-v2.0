@@ -1,6 +1,6 @@
 const {roadSupplementSurface,roadSupplementError,roadSupplementStyle,roadSupplementFont}=require('../src/data/roadSupplement');
 const {directionPanelSigns,directionSignError}=require('../src/data/directionSigns');
-const {dibondSeparators,dibondSeparatorError}=require('../src/data/dibondSeparators');
+const {DIBOND_SEPARATOR_MM,dibondSeparators,dibondSeparatorError}=require('../src/data/dibondSeparators');
 const {outdoorSignError}=require('../src/data/outdoorBusinessSigns');
 const {acrylicPocketError}=require('../src/data/acrylicPocket');
 const PDFDocument=require('pdfkit'),SVGtoPDF=require('svg-to-pdfkit');
@@ -100,7 +100,7 @@ async function makeDibondPdf(product,quantity,title,{readImage=createDibondImage
     doc.roundedRect(0,0,w+2*b,h+2*b,p.radius+b).fill([0,0,0,100]);
     doc.roundedRect(b+FRAME_MM,b+FRAME_MM,w-2*FRAME_MM,h-2*FRAME_MM,Math.max(0,p.radius-FRAME_MM)).fill([0,0,0,0]);
    }
-   for(const y of p.separatorYs){const edge=Math.max(12,w*.08);doc.rect(b+edge,b+y-.5,w-2*edge,1).fill([0,0,0,100]);}
+   for(const y of p.separatorYs){const edge=Math.max(12,w*.08);doc.rect(b+edge,b+y-DIBOND_SEPARATOR_MM/2,w-2*edge,DIBOND_SEPARATOR_MM).fill([0,0,0,100]);}
    doc.save().rect(b+FRAME_MM,b+FRAME_MM,w-2*FRAME_MM,h-2*FRAME_MM).clip();
    for(const symbol of p.symbols){
     const sw=Number(symbol.sizeMm)*Number(symbol.aspectRatio||1),sh=Number(symbol.sizeMm),asset=images.get(symbol.image),x=b+Number(symbol.xMm),y=b+Number(symbol.yMm);

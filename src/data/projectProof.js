@@ -13,7 +13,8 @@ export function projectProofGroups(project,articles=[]){
   const original=resolveOutdoorArticle(baseArticle,marker.configuration?.dibondSign,articles);
   let product=marker.kind==='svg'?{id:'custom:'+marker.id,name:marker.name,desc:marker.description,material:marker.material,format:`${marker.widthMm} × ${marker.heightMm} mm`,price:marker.price,categoryId:'project-special',image:marker.proofImage}:original?{...original,name:marker.name||original.name,desc:marker.description??original.desc,material:marker.material||original.material,price:marker.price??original.price}:null;
   const configuration={...(marker.configuration||{})};delete configuration.quantity;delete configuration.notes;
-  const form={...configuration,customText:configuration.customText||configuration.customTextLine1||configuration.doorHeading||marker.text||marker.signText||'',...(marker.price!==undefined?{unitPrice:marker.price}:{}),quantity:1};
+  const markerText=original?.productType==='pendlad_skylt'&&configuration.customTextLine2?'':marker.text||marker.signText||'';
+  const form={...configuration,customText:configuration.customText||configuration.customTextLine1||configuration.doorHeading||markerText,...(marker.price!==undefined?{unitPrice:marker.price}:{}),quantity:1};
   const ot = getOTBoardSelection(original, configuration);
   if (ot) {
    Object.assign(form,{otBoard:ot.board,otBoardName:ot.name,otBoardLocation:ot.location});

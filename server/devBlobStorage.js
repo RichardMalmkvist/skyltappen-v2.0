@@ -1,71 +1,102 @@
 const {Readable} = require("node:stream");
-const {randomUUID} = require("node:crypto");
+const {createHash,randomUUID} = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const DEV_DATA_DIRECTORY = path.join(__dirname,"../.jsf-dev-data");
 
-async function readDevAdmin(source = path.join(__dirname, "users.json")) {
-  let users;
+async function readDevUsers(source = path.join(__dirname, "users.json")) {
   try {
-    users = JSON.parse(await fs.readFile(source, "utf8"));
+    const users=JSON.parse(await fs.readFile(source,"utf8"));
+    if(!Array.isArray(users))throw new Error("Det lokala användarregistret måste innehålla en lista.");
+    return users;
   } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT") return [];
     throw error;
   }
-  if (!Array.isArray(users)) return null;
-  const approved = users.filter(user => user?.role === "admin" && user.status === "approved");
-  if (approved.length !== 1) return null;
-  const [admin] = approved;
-  if (!admin.id || typeof admin.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(admin.email) ||
-      !/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(admin.passwordHash || "")) return null;
-  return {...admin, email:admin.email.toLowerCase()};
 }
 
 async function seedDevData(storage, directory = __dirname) {
+  const initialized=storage.getBlockBlobClient(".initialized");
+  if(await initialized.exists())return null;
   const {planImport, readPlannedFile} = require("../scripts/import-local-data");
   const {files, missing, summary} = await planImport(directory, {allowMissingMetadata:true, includeUsers:false});
   for (const file of files) {
-    await storage.getBlockBlobClient(file.blob).uploadData(await readPlannedFile(file));
+    const blob=storage.getBlockBlobClient(file.blob);
+    if(await blob.exists())continue;
+    await blob.uploadData(await readPlannedFile(file),{conditions:{ifNoneMatch:"*"}})
+      .catch(error=>{if(error.statusCode!==412)throw error;});
   }
+  await initialized.uploadData("1",{conditions:{ifNoneMatch:"*"}})
+    .catch(error=>{if(error.statusCode!==412)throw error;});
   if (missing.length) console.warn(`Lokalt testläge: ${missing.length} refererade filer saknas i arbetskopian.`);
   return summary;
 }
 
-function createDevBlobStorage() {
-  const blobs = new Map();
+function createDevBlobStorage(directory=DEV_DATA_DIRECTORY) {
+  const root=path.resolve(directory);
+  const pending=new Map();
+  const etag=bytes=>'"'+createHash("sha256").update(bytes).digest("hex")+'"';
+
+  function mutate(file,operation){
+    const previous=pending.get(file)||Promise.resolve();
+    const next=previous.catch(()=>{}).then(operation);
+    pending.set(file,next);
+    return next.finally(()=>{if(pending.get(file)===next)pending.delete(file);});
+  }
 
   return {
-    async createIfNotExists() {},
+    async createIfNotExists() {await fs.mkdir(root,{recursive:true,mode:0o700});},
     getBlockBlobClient(name) {
-      function read() {
-        const blob = blobs.get(name);
-        if (!blob) throw Object.assign(new Error("Blob not found"), {code:"BlobNotFound", statusCode:404});
-        return blob;
+      const parts=name.split("/");
+      if(parts.some(part=>!part||/[. ]$|[\\:\x00]/.test(part)))throw new Error("Ogiltigt filnamn i lokal utvecklingslagring.");
+      const file=path.join(root,...parts);
+      async function read() {
+        try{return await fs.readFile(file);}
+        catch(error){
+          if(error.code==="ENOENT")throw Object.assign(new Error("Blob not found"),{code:"BlobNotFound",statusCode:404});
+          throw error;
+        }
       }
 
-      async function uploadData(data, {conditions} = {}) {
-        const current = blobs.get(name);
-        if ((conditions?.ifNoneMatch === "*" && current) ||
-            (conditions?.ifMatch && current?.etag !== conditions.ifMatch)) {
-          throw Object.assign(new Error("Blob write condition failed"), {statusCode:412});
-        }
-        const etag = randomUUID();
-        blobs.set(name, {bytes:Buffer.from(data), etag});
-        return {etag};
+      async function exists(){
+        try{return (await fs.stat(file)).isFile();}
+        catch(error){if(error.code==="ENOENT")return false;throw error;}
+      }
+
+      function uploadData(data,{conditions}={}){
+        const bytes=Buffer.from(data);
+        return mutate(file,async()=>{
+          if(conditions?.ifNoneMatch==="*"&&await exists())throw Object.assign(new Error("Blob write condition failed"),{statusCode:412});
+          if(conditions?.ifMatch){
+            const current=await read().catch(error=>{if(error.code!=="BlobNotFound")throw error;});
+            if(!current||etag(current)!==conditions.ifMatch)throw Object.assign(new Error("Blob write condition failed"),{statusCode:412});
+          }
+          await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});
+          const temporary=file+"."+randomUUID()+".tmp";
+          try{
+            await fs.writeFile(temporary,bytes,{flag:"wx",mode:0o600,flush:true});
+            await fs.rename(temporary,file);
+          }finally{await fs.rm(temporary,{force:true});}
+          return {etag:etag(bytes)};
+        });
       }
 
       return {
         uploadData,
         upload: (data, _length, options) => uploadData(data, options),
-        exists: async () => blobs.has(name),
-        deleteIfExists: async () => ({succeeded:blobs.delete(name)}),
-        downloadToBuffer: async () => Buffer.from(read().bytes),
+        exists,
+        deleteIfExists: () => mutate(file,async()=>{
+          try {await fs.unlink(file);return {succeeded:true};}
+          catch(error){if(error.code==="ENOENT")return {succeeded:false};throw error;}
+        }),
+        downloadToBuffer: read,
         async download() {
-          const {bytes, etag} = read();
-          return {readableStreamBody:Readable.from([Buffer.from(bytes)]), etag};
+          const bytes=await read();
+          return {readableStreamBody:Readable.from([bytes]),etag:etag(bytes)};
         },
       };
     },
   };
 }
 
-module.exports = {createDevBlobStorage, seedDevData, readDevAdmin};
+module.exports = {createDevBlobStorage, seedDevData, readDevUsers};

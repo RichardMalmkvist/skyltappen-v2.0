@@ -42,6 +42,26 @@ test('only admins can edit a banner and it appears in the selected scope during 
     assert.equal((await publicNotice('?scope=portal')).tone, 'red');
     now = new Date('2027-01-08T23:00:00Z');
     assert.equal(await publicNotice(), null);
+
+    saved = {...banner, startsOn:'', endsOn:''};
+    const admin = headers => fetch(endpoint,{headers:{authorization:'admin', ...headers}}).then(res=>res.json());
+    const {bannerId:oldId} = await admin();
+    assert.ok(oldId);
+    assert.equal((await put({...saved,bannerId:oldId,enabled:false})).status,200);
+    assert.equal(await publicNotice(),null);
+    const hidden = await admin();
+    assert.equal(hidden.notice.imageSrc,banner.imageSrc);
+    assert.equal(hidden.banners.length,1);
+    assert.equal(hidden.banners[0].enabled,false);
+    const {bannerId:newId} = await (await put({...banner,bannerId:null,startsOn:'',endsOn:'',imageAlt:'Sommar'})).json();
+    assert.notEqual(newId,oldId);
+    assert.equal((await publicNotice()).imageAlt,'Sommar');
+    const old = await fetch(endpoint+'?bannerId='+oldId,{headers:{authorization:'admin'}}).then(res=>res.json());
+    assert.equal(old.notice.imageAlt,banner.imageAlt);
+    assert.equal(old.notice.enabled,false);
+    assert.equal((await put({...old.notice,bannerId:oldId,enabled:true})).status,200);
+    assert.equal((await publicNotice()).imageAlt,banner.imageAlt);
+    assert.equal((await admin()).banners.length,2);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 

@@ -80,12 +80,12 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
     let fields;
     if (kind === 'svg') {
       fields = signDetails(body, {quantity: 1, price: 0, material: ''}, {custom: true});
+      if(!body.original&&!body.proofOriginal)problem(400,'Välj en korrekturbild eller en produktionsfil.');
       // Validate both files before persisting either; each upload receives a new ID.
       const proof=body.proofOriginal?await parseProjectFile(body.proofOriginal):{};
       fields.widthMm=fields.widthMm??proof.widthMm;fields.heightMm=fields.heightMm??proof.heightMm;
       if(!fields.widthMm||!fields.heightMm)problem(400,'Korrekturbilden saknar fysiska mått. Ange skyltens bredd och höjd i mm.');
-      const file = await saveProduction(body.original);
-      fields = {...fields, productionFile: file};
+      if(body.original)fields.productionFile=await saveProduction(body.original);
       if(body.proofOriginal)fields.proofFile=await fileStore.save(body.proofOriginal);
     } else fields = await catalogFields({...body, unplaced: true});
     const projects = await readProjects(), project = projectFrom(projects, req.params.id);
@@ -128,12 +128,18 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
       next.productionFile = await saveProduction(body.original);
     }
     if(body.proofOriginal)next.proofFile=await fileStore.save(body.proofOriginal);
-    else if(body.removeProofFile===true)delete next.proofFile;
+    else if(body.removeProofFile===true){
+      if(!next.productionFile?.id)problem(400,'Lägg till en produktionsfil eller ersätt korrekturbilden först.');
+      delete next.proofFile;
+    }
     // Identity, kind, placements and asset references cannot be injected by a client.
     if (drawing) for (const key of ['x', 'y', 'page', 'unplaced']) next[key] = sign[key];
     else Object.assign(next, {unplaced: true, x: null, y: null, page: null});
     const now = new Date().toISOString(); next.updatedAt = now;
-    collection[collection.indexOf(sign)] = next; project.updatedAt = now;
+    const onlyProductionChanged=body.original&&sign.proofFile?.id&&next.proofFile?.id===sign.proofFile.id&&
+      Object.keys(next).every(key=>key==='productionFile'||key==='updatedAt'||(next[key]??'')===(sign[key]??''));
+    collection[collection.indexOf(sign)] = next;
+    if(!onlyProductionChanged)project.updatedAt = now;
     await writeProjects(projects); res.json({sign: next, project});
   })));
   app.delete('/api/projects/:id/signs/:signId', wrap(true, async (req, res) => locked(async () => {
@@ -145,7 +151,7 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
   })));
   app.get('/api/projects/:id/signs/:signId/original', wrap(false, async (req, res) => {
     const project = projectFrom(await readProjects(), req.params.id), {sign} = findSign(project, req.params.signId);
-    if (sign.kind !== 'svg') problem(404, 'Skylten saknar eget produktionsoriginal.');
+    if (sign.kind !== 'svg'||!sign.productionFile?.id) problem(404, 'Skylten saknar eget produktionsoriginal.');
     const pdf=sign.productionFile?.mime==='application/pdf';
     const asset = pdf?await fileStore.read(sign.productionFile.id):await store.read(sign.productionFile?.id);
     res.set({'Content-Type': asset.mime, 'Content-Disposition': `attachment; filename="skyltoriginal.${pdf?'pdf':'svg'}"; filename*=UTF-8''` + encodeURIComponent(asset.name), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"}).send(pdf?asset.bytes:asset.svg);
@@ -155,7 +161,7 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
     if(sign.kind!=='svg')problem(404,'Skylten saknar korrekturbild.');
     let asset;
     if(sign.proofFile)asset=await fileStore.read(sign.proofFile.id);
-    else if(sign.productionFile?.mime!=='application/pdf'){
+    else if(sign.productionFile?.id&&sign.productionFile.mime!=='application/pdf'){
       const original=await store.read(sign.productionFile?.id);asset={...original,bytes:Buffer.from(original.svg)};
     }else problem(404,'Ladda upp en separat korrekturbild för denna skylt.');
     res.set({'Content-Type':asset.mime,'Content-Disposition':"attachment; filename=\"korrekturbild\"; filename*=UTF-8''"+encodeURIComponent(asset.name),'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; sandbox"}).send(asset.bytes);

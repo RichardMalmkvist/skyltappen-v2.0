@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 // SVG font measurements use the sign's mm coordinate system, independent of
-// screen zoom. Only font size changes; left edge and visible cap top stay fixed.
+// screen zoom. Fitting preserves the chosen vertical anchor for each line.
 export default function DoorSignAutoFitText({ lines, color, clipId, fontWeight = 400, fontFamily = "Arial, Helvetica, sans-serif", capHeightRatio = .715 }) {
   const refs = useRef([]);
   const [fitted, setFitted] = useState(null);
@@ -39,7 +39,7 @@ export default function DoorSignAutoFitText({ lines, color, clipId, fontWeight =
       const fontSize = fitted?.[index] ?? line.fontSize;
       const top = line.y - line.fontSize * capHeightRatio;
       return <text key={index} ref={node => { refs.current[index] = node; }}
-        x={line.x} y={top + fontSize * capHeightRatio} textAnchor={line.textAnchor || "start"}
+        x={line.x} y={line.keepBaseline ? line.y : top + fontSize * capHeightRatio} textAnchor={line.textAnchor || "start"}
         fontFamily={fontFamily} fontSize={fontSize}
         fontWeight={fontWeight} fill={color} clipPath={`url(#${clipId})`}
         fontStyle={line.italic?'italic':undefined}

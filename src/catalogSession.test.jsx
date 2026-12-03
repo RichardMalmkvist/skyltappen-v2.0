@@ -1,7 +1,8 @@
 import React from 'react';
 import {render,screen,cleanup} from '@testing-library/react';
 import '@testing-library/jest-dom';
-import {fetchCatalog,getCatalogSnapshot,setCatalogAccessToken} from './data/catalogStore';
+import {fetchCatalog,fetchSignSymbolLibrary,getCatalogSnapshot,saveSignSymbolLibrary,setCatalogAccessToken} from './data/catalogStore';
+import {getHangingSignSymbols} from './data/hangingSignSymbols';
 import {getAllAdminCategories} from './data/categoryAdmin';
 import {getRuntimeProducts} from './data/products';
 import LandingPage from './pages/LandingPage';
@@ -30,4 +31,19 @@ test('A catalog response started before logout cannot restore the authenticated 
 test('Explicit logout clears old authorization instead of sending the previous account',async()=>{
  setCatalogAccessToken('active-account');global.fetch=jest.fn(async()=>({ok:true,json:async()=>({categories:[],articles:[]})}));
  await fetchCatalog('');expect(fetch).toHaveBeenCalledWith('/api/catalog',expect.objectContaining({headers:{}}));expect(getCatalogSnapshot().articles).toHaveLength(0);
+});
+
+test('a delayed catalog response cannot restore defaults after saving symbols',async()=>{
+ let finish;
+ const symbols=[{id:'lift',name:'Hiss',image:'/image.svg'}];
+ global.fetch=jest.fn()
+  .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}))
+  .mockResolvedValueOnce({ok:true,json:async()=>({symbols})})
+  .mockResolvedValueOnce({ok:true,json:async()=>({...catalog,signSymbols:{hanging:symbols}})});
+ const pending=fetchCatalog('active-account');
+ await saveSignSymbolLibrary('hanging',symbols,'account:active-account');
+ finish({ok:true,json:async()=>({...catalog,signSymbols:{hanging:null}})});
+ await pending;
+ expect(getHangingSignSymbols()).toEqual(symbols);
+ expect(await fetchSignSymbolLibrary('hanging','account:active-account')).toEqual(symbols);
 });

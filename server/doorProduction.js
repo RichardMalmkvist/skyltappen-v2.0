@@ -2,7 +2,7 @@ const {isThreePanelDoor,doorPanelProduct,doorPanelForm}=require('../src/data/thr
 const fs=require('fs/promises'),path=require('path');
 const PDFDocument=require('pdfkit'),SVGtoPDF=require('svg-to-pdfkit');
 const {getDoorTextConfig,getDoorSignPreviewValues}=require('../src/data/doorProductionLayout');
-const {getDoorTextPlacement}=require('../src/data/doorTextReference');
+const {getDoorTextPlacement,getDoorSideTextPlacement}=require('../src/data/doorTextReference');
 const {fonts,textCurves}=require('./productionText');
 const {sanitizeSvgSymbol,decodeSvgDataUrl}=require('./svgSymbol');
 const {HEADER_MM,drawProductionLabel,labelLayer}=require('./productionLabel');
@@ -11,11 +11,16 @@ const WIDTH_MM=180,HEIGHT_MM=89,CAP_RATIO=.715,mm=n=>n*72/25.4;
 const isDoor=item=>item?.doorSignTextEnabled!==false&&(item?.previewType==='door_sign'||item?.productType==='dorrskylt'||item?.doorSignTextEnabled===true);
 const fail=message=>{throw new Error(message);};
 function textWidth(text,font,fontSize){let advance=0,previous='';for(const c of String(text).normalize('NFC')){const glyph=font.glyphs[c];if(!glyph)fail('Tecknet ”'+c+'” saknar produktionskurvor.');advance+=(font.kerning[previous+c]||0)+glyph.advance;previous=c;}return advance*fontSize/font.unitsPerEm;}
+function lineCurves(line){
+ const font=line.font||fonts.regular;
+ const x=line.textAnchor==='end'?line.x-textWidth(line.text,font,line.fontSize):line.x;
+ return textCurves(line.text,font,line.fontSize*font.capHeight/font.unitsPerEm,x,line.y);
+}
 function fitGroup(lines){
  const measured=lines.map(line=>({...line,width:textWidth(line.text,line.font||fonts.regular,line.fontSize)}));
  const shrinking=measured.some(line=>line.width>(line.maxWidth??(172-line.x)));
  const common=shrinking?Math.min(...measured.map(line=>line.fontSize),...measured.filter(line=>line.width>0).map(line=>line.fontSize*(line.maxWidth??(172-line.x))/line.width*.995)):null;
- return measured.map(line=>{const fontSize=common==null?line.fontSize:Math.max(.1,common),y=line.y-line.fontSize*CAP_RATIO+fontSize*CAP_RATIO;return {...line,fontSize,y};});
+ return measured.map(line=>{const fontSize=common==null?line.fontSize:Math.max(.1,common),y=line.keepBaseline?line.y:line.y-line.fontSize*CAP_RATIO+fontSize*CAP_RATIO;return {...line,fontSize,y};});
 }
 function doorLayout(product){
  const c=getDoorTextConfig(product),form={...product,customText:product.customText||product.customTextLine1||''},v=getDoorSignPreviewValues(form,c),mode=c.layoutMode;
@@ -24,19 +29,27 @@ function doorLayout(product){
  if(c.numberPanel){const font=fonts.regular,size=50/CAP_RATIO,value=String(product.doorHeading);const width=textWidth(value,font,size);if(width>170)fail('Siffran är för bred. Använd färre siffror.');const line={text:value,x:(180-width)/2,y:66,fontSize:size,font};const curves=textCurves(value,font,50,line.x,line.y);return {body:curves.body,lines:[line],symbol:null,tactile:false,braille:null,registrationLines:false,color:'#111111'};}
  const personal=mode!=='tactile'||['0602','0603','0604','0607','0608','0616','0620'].includes(String(product.articleNumber||'').trim());
  const lines=[];
- if(personal&&c.referenceVersion===1){
-  const obstacles=[];
-  if(product.doorUseNumber&&product.doorNumber){
-   const n=product.doorNumberConfig||{},margin=Number(c.line1LeftMm)||14.5,height=Math.min(70,Math.max(3,Number(n.textHeightMm)||28));
-   const left=Number(n.leftMm??margin),right=Number(n.rightMm??margin),top=Math.min(86.7-height,Math.max(0,Number(n.topMm??(product.doorUseLine2?50:43))));
-   const width=Math.min(80,String(product.doorNumber).length*height/CAP_RATIO*.62);
-   obstacles.push({x:product.doorNumberSide==='right'?186-right-width:6+left,y:3.525+top,width,height});
-  }
-  if(product.doorUseSymbol&&product.doorSymbolImage){
-   const s=product.doorSymbolConfig||{},size=Number(s.sizeMm)||28;
-   obstacles.push({x:product.doorSymbolSide==='left'?6+Number(s.leftMm??15.85):186-Number(s.rightMm??15.85)-size,y:3.525+Number(s.topMm??43),width:size,height:size});
-  }
-  const placement=getDoorTextPlacement(c,v,{obstacles,braille:['tactile','whiteboard'].includes(mode)});
+ const obstacles=[];
+ let numberLine;
+ if(product.doorUseNumber&&product.doorNumber){
+  const n=product.doorNumberConfig||{},margin=Number(c.line1LeftMm)||15.85,height=Math.min(70,Math.max(3,Number(n.textHeightMm)||28));
+  const left=Math.min(170,Math.max(0,Number(n.leftMm??margin))),right=Math.min(170,Math.max(0,Number(n.rightMm??margin))),top=Math.min(86.7-height,Math.max(0,Number(n.topMm??(product.doorUseLine2?50:43))));
+  const onRight=product.doorNumberSide==='right',x=onRight?180-right:left;
+  const maxWidth=Math.max(1,Math.min(80,172-(onRight?right:left)));
+  numberLine={text:String(product.doorNumber),x,y:top+height,fontSize:height/CAP_RATIO,font:fonts.bold,textAnchor:onRight?'end':'start',maxWidth};
+  const width=Math.min(maxWidth,numberLine.text.length*numberLine.fontSize*.62);
+  obstacles.push({kind:'number',side:onRight?'right':'left',x:6+(onRight?x-width:x),y:3.525+top,width,height});
+ }
+ const symbol=product.doorUseSymbol?product.doorSymbolImage:null;
+ if(product.doorUseSymbol&&!symbol)fail('Dörrskyltens symboloriginal saknas. Öppna från webbläsaren där symbolbiblioteket finns och försök igen.');
+ const s=product.doorSymbolConfig||{},size=Math.min(70,Math.max(3,Number(s.sizeMm)||28));
+ const left=Math.min(180-size,Math.max(0,Number(s.leftMm??15.85))),right=Math.min(180-size,Math.max(0,Number(s.rightMm??15.85))),top=Math.min(86.7-size,Math.max(0,Number(s.topMm??43)));
+ const symbolBox={x:product.doorSymbolSide==='left'?left:180-right-size,y:top,size};
+ if(symbol)obstacles.push({side:product.doorSymbolSide==='left'?'left':'right',x:6+symbolBox.x,y:3.525+symbolBox.y,width:size,height:size});
+ const tactile=['tactile','whiteboard'].includes(mode);
+ const sideText=getDoorSideTextPlacement(c,product,{obstacles,braille:tactile});
+ if(personal&&(c.referenceVersion===1||sideText)){
+  const placement=getDoorTextPlacement(c,v,{obstacles,braille:tactile,sideText});
   for(const group of [placement.heading,placement.names,placement.titles])if(group.length)lines.push(...fitGroup(group.map(line=>({...line,x:line.x-6,y:line.y-3.525,font:line.italic?fonts.italic:fonts.regular}))));
  }else if(personal){
   const headingFont=(Number(c.line1TextHeightMm)||15.5)/CAP_RATIO,nameFont=(Number(c.nameTextHeightMm)||10.1)/CAP_RATIO,titleFont=(Number(c.titleTextHeightMm)||6.56)/CAP_RATIO;
@@ -49,41 +62,31 @@ function doorLayout(product){
   if(v.name)lines.push(...fitGroup(names.map((text,index)=>({text,x:Number(c.nameLeftMm)||0,y:(Number(c.nameBaselineMm)||59.8)+(index-names.length+1)*nameGap,fontSize:nameFont,maxWidth:Math.max(1,164-(Number(c.nameLeftMm)||0))}))));
   if(v.title)lines.push({text:v.title,x:Number(c.titleLeftMm)||0,y:Number(c.titleBaselineMm)||72.5,fontSize:titleFont,font:c.titleItalic!==false?fonts.italic:fonts.regular});
  }else{
-  const size=(Number(c.line1TextHeightMm)||15.5)/CAP_RATIO,x=Number(c.line1LeftMm)||0;
-  lines.push(...fitGroup([{text:v.textLine1,x,y:Number(c.line1BaselineMm)||27.5,fontSize:size},...(v.textLine2&&product.doorUseLine2?[{text:v.textLine2,x,y:Number(c.line2BaselineMm)||47.5,fontSize:size,maxWidth:Math.max(1,164-x)}]:[])]));
+  const {heading}=getDoorTextPlacement(c,{heading:v.textLine1,extra:product.doorUseLine2?v.textLine2:''},{braille:mode==='tactile',sideText});
+  lines.push(...fitGroup(heading.map(line=>({...line,x:line.x-6,y:line.y-3.525}))));
  }
- if(product.doorUseNumber&&product.doorNumber){
-  const n=product.doorNumberConfig||{},margin=Number(c.line1LeftMm)||15.85,height=Math.min(70,Math.max(3,Number(n.textHeightMm)||28));
-  const left=Math.min(170,Math.max(0,Number(n.leftMm??margin))),right=Math.min(170,Math.max(0,Number(n.rightMm??margin))),top=Math.min(86.7-height,Math.max(0,Number(n.topMm??(product.doorUseLine2?50:43))));
-  const side=product.doorNumberSide==='right',x=side?180-right:left;
-  lines.push(...fitGroup([{text:String(product.doorNumber),x,y:top+height,fontSize:height/CAP_RATIO,font:fonts.bold,textAnchor:side?'end':'start',maxWidth:Math.max(1,Math.min(80,172-(side?right:left)))}]));
- }
+ if(sideText)lines.push(...fitGroup([{...sideText,x:sideText.x-6,y:sideText.y-3.525}]));
+ if(numberLine)lines.push(...fitGroup([{...numberLine,keepBaseline:Boolean(sideText)}]));
  let body='';
  for(const line of lines){
   if(!line.text.trim())continue;
   if(line.text.length>300||![line.x,line.y,line.fontSize].every(Number.isFinite)||line.fontSize<=0)fail('Dörrskyltens textinställningar är ogiltiga.');
-  const font=line.font||fonts.regular,x=line.textAnchor==='end'?line.x-textWidth(line.text,font,line.fontSize):line.x;
-  const curves=textCurves(line.text,font,line.fontSize*font.capHeight/font.unitsPerEm,x,line.y);
+  const curves=lineCurves(line);
   if(curves.bbox[0]<-.1||curves.bbox[2]>WIDTH_MM+.1||curves.bbox[1]<-.1||curves.bbox[3]>HEIGHT_MM+.1)fail('Texten får inte plats på dörrskyltens produktionsyta. Kontrollera artikelns textplacering och titel.');
   body+=curves.body;
  }
- const symbol=product.doorUseSymbol?product.doorSymbolImage:null;
- if(product.doorUseSymbol&&!symbol)fail('Dörrskyltens symboloriginal saknas. Öppna från webbläsaren där symbolbiblioteket finns och försök igen.');
- const s=product.doorSymbolConfig||{},size=Math.min(70,Math.max(3,Number(s.sizeMm)||28));
- const left=Math.min(180-size,Math.max(0,Number(s.leftMm??15.85))),right=Math.min(180-size,Math.max(0,Number(s.rightMm??15.85))),top=Math.min(86.7-size,Math.max(0,Number(s.topMm??43)));
- const tactile=['tactile','whiteboard'].includes(mode);
  const braille=tactile?layoutBraille(doorBrailleText(product,v,{personal}),{leftMm:Number(c.brailleLeftMm)||0,bottomMm:Number(c.brailleBaselineMm)||70.5,fontSizeMm:Number(c.brailleFontSizeMm)||6.5}):null;
  if(braille){
-  const sx=product.doorSymbolSide==='left'?left:180-right-size;
+  const sx=symbolBox.x;
   if(symbol&&sx<braille.left+braille.width&&sx+size>braille.left&&top<braille.top+braille.height&&top+size>braille.top)fail('Symbolen överlappar punktskriften. Flytta symbolen eller justera punktskriftens placering.');
   for(const line of lines){
    if(!line.text.trim())continue;
-   const font=line.font||fonts.regular,box=textCurves(line.text,font,line.fontSize*font.capHeight/font.unitsPerEm,line.x,line.y).bbox;
+   const box=lineCurves(line).bbox;
    if(box[0]<braille.left+braille.width&&box[2]>braille.left&&box[1]<braille.top+braille.height&&box[3]>braille.top)fail('Texten överlappar punktskriften. Justera artikelns textplacering.');
   }
   body+=braille.dots.map(dot=>'<path d="'+brailleDotPath(dot)+'"/>').join('');
  }
- return {body,lines,symbol,symbolBox:{x:product.doorSymbolSide==='left'?left:180-right-size,y:top,size},tactile,braille,registrationLines:mode==='tactile',color:/^#[0-9a-f]{3,6}$/i.test(c.color||'')?c.color:'#222222'};
+ return {body,lines,symbol,symbolBox,tactile,braille,registrationLines:mode==='tactile',color:/^#[0-9a-f]{3,6}$/i.test(c.color||'')?c.color:'#222222'};
 }
 async function doorImage(image){
  if(/^data:image\/svg\+xml/i.test(image))return {kind:'svg',...decodeSvgDataUrl(image)};

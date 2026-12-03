@@ -6,7 +6,7 @@ import Field from "../forms/Field";
 import OTBoardFields from "./OTBoardFields";
 import "./OTBoardConfigurator.css";
 
-export default function OTBoardConfigurator({product,form,onChange,credential}){
+export default function OTBoardConfigurator({product,form,onChange,credential,projectArtwork}){
   const {variants,error}=useDrawingBoardVariants(product.otBoards||[],"ot",form.otBoardId,{credential});
   const selected=variants.find(item=>item.id===form.otBoardId);
   const [chosenLocation,setLocation]=useState("");
@@ -21,7 +21,7 @@ export default function OTBoardConfigurator({product,form,onChange,credential}){
     if(!selected||form.otBoardEdited)return;
     if(JSON.stringify(form.otBoard)!==JSON.stringify(selected.board)||JSON.stringify(form.otSourceBoard)!==JSON.stringify(selected.board))onChange({otBoard:JSON.parse(JSON.stringify(selected.board)),otSourceBoard:JSON.parse(JSON.stringify(selected.board)),otBoardEdited:false});
   },[selected,form.otBoardEdited,form.otBoard,form.otSourceBoard,onChange]);
-  const ownArtwork=<SignArtworkField credential={credential} value={form.otBoard?.uploadedArtwork} onChange={art=>onChange({otBoard:art?{widthMm:board?.widthMm||art.widthMm,heightMm:board?.heightMm||art.heightMm,uploadedArtwork:art}:null,otBoardId:'',otBoardName:'',otBoardLocation:'',otSourceBoard:null,otBoardEdited:Boolean(art)})}/>;
+  const ownArtwork=<SignArtworkField label={projectArtwork?"Motiv för korrektur och 3D":undefined} credential={credential} value={form.otBoard?.uploadedArtwork} onChange={art=>onChange({otBoard:art?{widthMm:board?.widthMm||art.widthMm,heightMm:board?.heightMm||art.heightMm,uploadedArtwork:art}:null,otBoardId:'',otBoardName:'',otBoardLocation:'',otSourceBoard:null,otBoardEdited:Boolean(art)})}/>;
   if(form.otBoard?.uploadedArtwork)return <div className="jsf-ot-configurator">{ownArtwork}<SignArtworkPlacement sign={form.otBoard} onChange={otBoard=>onChange({otBoard,otBoardEdited:true})}/><label>Antal<input type="number" min="1" step="1" value={form.quantity||1} onChange={e=>onChange({quantity:e.target.value})}/></label></div>;
   return <div className="jsf-ot-configurator">{ownArtwork}
     {error&&<p role="alert">{error}</p>}

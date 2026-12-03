@@ -14,6 +14,7 @@ import QuantityInput from "../../components/forms/QuantityInput";
 import useEditorViewport from "../../hooks/useEditorViewport";
 import {decalArticleNumber} from '../../data/customDecalArticles';
 import {hangingTargetError} from "../../data/hangingTargetLayout";
+import {getHangingSplitFace,hangingSplitText} from "../../data/hangingSplit";
 import {parkingError,parkingConfig} from "../../data/parkingSign";
 import DatePicker from '../../components/forms/DatePicker';
 import useModalFocus from "../../hooks/useModalFocus";
@@ -38,6 +39,8 @@ import BadgePreview from "../../components/products/BadgePreview";
 import {hasPhotographicDoorPreview} from "../../data/doorPhotoPreview";
 import { getFormPreviewConfig } from "../../data/previewHelpers";
 import { DEFAULT_FIELD_ORDER, renderConfiguredField } from "../../data/formFieldHelpers";
+import SignArtworkField from "../../components/products/SignArtworkField";
+import {isThinDecal3D} from "../../data/decal3D";
 import { hasBadgeField } from "../../data/productHelpers";
 import { getEmptyProductForm, getHangingSignInitialForm, getProfessionInitialForm } from "../../data/formDefaults";
 import { openPdf } from "../../data/browserPdf";
@@ -56,6 +59,7 @@ export function configuredMarkerText(form={}) {
   if(form.otBoard)return form.otBoardName||null;
   if(form.elevatorBoard)return form.elevatorBoardVariant?.name||null;
   if(Array.isArray(form.dibondSign?.lines))return directionPanelSigns(form.dibondSign).map(panel=>panel.lines?.map(line=>String(line.text||'').trim()).filter(Boolean).join(' / ')).filter(Boolean).join(' · ');
+  if(form.hangingSplit&&form.hangingSplit.front!==false)return hangingSplitText(form.hangingSplit);
   if(form.hangingSignWithoutText)return '';
   const values=[form.doorHeading,form.doorExtra,form.doorName,form.doorTitle,form.customText,form.customTextLine1,form.customTextLine2,form.name,form.title];
   const text=[...new Set(values.filter(value=>typeof value==='string'&&value.trim()).map(value=>value.trim()))].join(' / ');
@@ -64,7 +68,8 @@ export function configuredMarkerText(form={}) {
 export function markerTextSummary(marker={}) {
   const config=marker.configuration||{};
   const front=configuredMarkerText(config);
-  const back=config.hangingSignDifferentBackText?[config.backTextLine1,config.backTextLine2].filter(Boolean).join(' / '):'';
+  const back=config.hangingSplit?.back?hangingSplitText(config.hangingSplit.back):
+    (!config.hangingSplit||config.hangingSplit.back===false)&&config.hangingSignDifferentBackText?[config.backTextLine1,config.backTextLine2].filter(Boolean).join(' / '):'';
   return [...new Set([front??marker.text??marker.signText??'',back].filter(Boolean))].join(' · ');
 }
 
@@ -88,7 +93,7 @@ function ProjectSignPreview({ product, formValues, preview, supported, onDibondC
     return () => window.removeEventListener("resize", measure);
   }, []);
   return <div ref={containerRef} className="jsf-sign-preview-content">
-    {isAreaPriced(product) ? <AreaPreview product={product} form={formValues} maxWidth={availableWidth}/> : (supported||hasPhotographicDoorPreview(product))
+    {isAreaPriced(product) ? <AreaPreview product={product} form={formValues} maxWidth={availableWidth}/> : (supported||hasPhotographicDoorPreview(product)||(isThinDecal3D(product)&&formValues.dibondSign?.uploadedArtwork))
       ? <BadgePreview photographic onOTBoardChange={onOTBoardChange} onDibondChange={onDibondChange} badgeId={preview.badgeId} productType={preview.productType} productForm={getDoorSignExampleForm(product, formValues)} product={product} maxWidth={availableWidth} />
       : product.image ? <img src={product.image} alt={product.name} /> : <span>Ingen produktbild</span>}
   </div>;
@@ -316,6 +321,8 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   }, [zoom]);
   const [categoryId, setCategoryId] = useState("");
   const [formValues, setFormValues] = useState(getEmptyProductForm());
+  const [uploadingProduction, setUploadingProduction] = useState(false);
+  const [uploadingDecalArtwork, setUploadingDecalArtwork] = useState(false);
   const articles = Array.isArray(catalog?.articles) ? catalog.articles : [];
   const selectedMarker = markers.find(m => m.id === selected);
   const categories = Array.isArray(catalog?.categories) ? catalog.categories : [];
@@ -327,6 +334,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   const pickerArticles = elevatorEntry ? availableArticles.filter(article => article === elevatorEntry || !isElevatorArticle(article)) : availableArticles;
   const isElevator = chosenArticle?.previewType === "elevator_board";
   const isOT = chosenArticle?.previewType === "ot_board";
+  const isFixedDecal = isThinDecal3D(chosenArticle) && chosenArticle?.previewType !== "dibond_sign";
   const elevatorVariant = isElevator && (formValues.elevatorBoardVariant?.id === formValues.elevatorBoardId
     ? formValues.elevatorBoardVariant : chosenArticle.elevatorBoards?.find(variant => variant.id === formValues.elevatorBoardId));
   const elevatorOption = elevatorVariant?.options?.[formValues.elevatorOrderMode || "print"];
@@ -335,6 +343,10 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   const previewSupported = ["parking_pole", "parking_sign", "profession", "badge", "hanging_sign", "door_sign", "dibond_sign", "destination_cube", "ot_board", "elevator_board"].includes(preview?.previewType);
   const inputStyle = { width: "100%", padding: "10px 12px", border: "1px solid #dbe5de", borderRadius: 8, boxSizing: "border-box", font: "inherit" };
   const updateFormValue = (key, value) => setFormValues(old => ({ ...old, [key]: value }));
+  const changeFixedDecalArtwork = artwork => updateFormValue("dibondSign", artwork ? {
+    widthMm: artwork.widthMm, heightMm: artwork.heightMm, cornerRadiusMm: 0, cornerRadiusAuto: false,
+    frameEnabled: false, lines: [], uploadedArtwork: artwork,
+  } : null);
   const updateBoardForm = useCallback(changes => {
     if (!readOnly) setFormValues(previous => ({...previous, ...changes}));
   }, [readOnly]);
@@ -350,7 +362,8 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     const article = articles.find(a => String(a.id) === String(marker?.articleId));
     setCategoryId(article?.categoryId || "");
     let configuration = {...(marker?.configuration||{})};
-    if(!configuration.otBoard&&!configuration.elevatorBoard&&!Array.isArray(configuration.dibondSign?.lines)&&!configuration.hangingSignWithoutText&&![configuration.customText,configuration.customTextLine1,configuration.doorHeading,configuration.doorName].some(value=>String(value||"").trim())&&(marker?.text||marker?.signText))configuration.customText=marker.text||marker.signText;
+    const hasHangingLine2=article?.productType==='pendlad_skylt'&&configuration.customTextLine2;
+    if(!configuration.otBoard&&!configuration.elevatorBoard&&!Array.isArray(configuration.dibondSign?.lines)&&!configuration.hangingSignWithoutText&&!hasHangingLine2&&![configuration.customText,configuration.customTextLine1,configuration.doorHeading,configuration.doorName].some(value=>String(value||"").trim())&&(marker?.text||marker?.signText))configuration.customText=marker.text||marker.signText;
     if (isPersonalDoorSign(article) && configuration?.customText && !configuration.doorHeading) {
       const roomNumber = configuration.doorExtra || "";
       configuration = { ...configuration, doorHeading: configuration.customText,
@@ -446,6 +459,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   function startDuplicate(marker, configuration=marker.configuration||{}) {
     if(readOnly||busy||signOnly)return;
     setDuplicateSource(JSON.parse(JSON.stringify({...marker,configuration})));
+    setCorelEditor(null);
     setError("");setModalOpen(false);setSelected(null);setMarkerSearch("");setVisibleGroups(null);setPlacing(true);
   }
   function cancelPlacement(){setPlacing(false);setDuplicateSource(null);}
@@ -474,7 +488,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   async function placedCorel(data){const updated=(data.project?.drawings||[]).find(d=>d.id===drawing.id);if(updated)setMarkers(updated.markers||[]);setSelected(data.sign?.id||null);setModalOpen(false);await onSaved();}
   async function placeCorel(sign,placement={drawingId:drawing.id,page:draft.page,x:draft.x,y:draft.y},duplicate=false){setBusy(true);setError('');try{const key=sign.key||(duplicate&&markers.some(marker=>marker.id===sign.id)?`drawing:${drawing.id}:${sign.id}`:sign.id);const response=await fetch('/api/projects/'+encodeURIComponent(project.id)+'/signs/'+encodeURIComponent(key)+(duplicate?'/duplicate':'/place'),{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(duplicate?{placement}:placement)});const data=await response.json();if(!response.ok)throw new Error(data.message||'Kunde inte placera skylten.');await placedCorel(data);}catch(error){setError(error.message);}finally{setBusy(false);}}
   async function saveMarker(event) {
-    event.preventDefault(); if (readOnly) return; setBusy(true); setError("");
+    event.preventDefault(); if (readOnly || uploadingProduction || uploadingDecalArtwork) return; setBusy(true); setError("");
     try {
       const isNew = selected === "new";
       const boardQuantity = elevatorVariant
@@ -500,9 +514,14 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
       const badgeError=nameBadgeFormError(chosenArticle,formValues);
       if(badgeError) throw new Error(badgeError);
       const hangingAssets=getHangingSignSymbolAssets(formValues);
-      if(chosenArticle.productType==='pendlad_skylt'){const targetError=hangingTargetError(chosenArticle,formValues,hangingAssets);if(targetError)throw new Error(targetError);}
-      const backError = hangingBackTextError(chosenArticle, {...formValues,hangingSignSymbolAssets:hangingAssets});
-      if (backError) throw new Error(backError);
+      if(getHangingSplitFace(chosenArticle,formValues)||getHangingSplitFace(chosenArticle,formValues,true)){
+        const issue=validateCurrentItem(chosenArticle,'skylt',{...formValues,quantity:1});
+        if(issue)throw new Error(issue);
+      }else{
+        if(chosenArticle.productType==='pendlad_skylt'){const targetError=hangingTargetError(chosenArticle,formValues,hangingAssets);if(targetError)throw new Error(targetError);}
+        const backError = hangingBackTextError(chosenArticle, {...formValues,hangingSignSymbolAssets:hangingAssets});
+        if (backError) throw new Error(backError);
+      }
       if(isAreaPriced(chosenArticle)){const error=areaDimensionsError(formValues)||stripeSettingsError(chosenArticle,formValues);if(error)throw new Error(error);}
       if(chosenArticle?.previewType==="dibond_sign"){const sign=formValues.dibondSign||newDibondSign(chosenArticle);const error=validateDibondSign(chosenArticle,sign);if(error)throw new Error(error);}
       const configuredText = isDestinationCube(chosenArticle) ? `Målpunkt ${getDestinationCube(formValues).target} · Plan ${getDestinationCube(formValues).floor}` : configuredMarkerText(formValues);
@@ -551,6 +570,10 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
       else setError(e.message);
     } finally { setBusy(false); }
   }
+  function confirmDeleteMarker(marker) {
+    setDeleteError("");
+    setDeleteTarget(marker);
+  }
   async function deleteMarker() {
     if (readOnly || !deleteTarget || busy) return;
     setBusy(true); setDeleteError("");
@@ -565,7 +588,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
         if (!response.ok) throw new Error(data.message || "Kunde inte ta bort markeringen.");
         setMarkers(data.drawing.markers || []); setSelected(null); onSaved();
       }
-      setDeleteTarget(null);setModalOpen(false);
+      setDeleteTarget(null);setModalOpen(false);setCorelEditor(null);
     } catch (e) { setDeleteError(e.message); } finally { setBusy(false); }
   }
   function startMarkerDrag(event,marker){
@@ -681,14 +704,14 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     </button>{!readOnly&&<button type="button" className="jsf-marker-locate" disabled={busy} aria-label={`Duplicera ${label(m)}`} onClick={()=>startDuplicate(m)}>Duplicera skylt</button>}{!m.unplaced&&<button type="button" className="jsf-marker-locate" aria-label={`Visa ${label(m)} på ritningen`} onClick={()=>locateMarker(m)}>Visa på ritningen →</button>}</div>})}{!results.length&&<p className="jsf-marker-no-results">{searchActive?"Inga skyltar matchar sökningen och valda grupper.":"Inga skyltar i valda grupper på denna sida."}</p>}</div></aside></div>
     
     </>}
-    {corelEditor&&<SignDetails project={project} sign={corelEditor.new?null:corelEditor} placement={corelEditor.new&&!draft.unplaced?{drawingId:drawing.id,page:draft.page,x:draft.x,y:draft.y}:undefined} headers={headers} readOnly={readOnly} onClose={()=>setCorelEditor(null)} onSaved={placedCorel}/>}
+    {corelEditor&&<SignDetails project={project} sign={corelEditor.new?null:corelEditor} placement={corelEditor.new&&!draft.unplaced?{drawingId:drawing.id,page:draft.page,x:draft.x,y:draft.y}:undefined} headers={headers} readOnly={readOnly} onClose={()=>setCorelEditor(null)} onSaved={placedCorel} onDuplicate={!registerMode&&!signOnly?startDuplicate:undefined} onDelete={!registerMode&&!signOnly?confirmDeleteMarker:undefined}/>}
     {modalOpen && <div className="jsf-sign-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busy) { closeEditor(); } }}>
       <div ref={modalRef} className="jsf-sign-modal jsf-calm-sign-editor" data-read-only={readOnly} data-configuring={Boolean(chosenArticle)} role="dialog" aria-modal="true" aria-label={readOnly?"Visa skylt":"Välj och anpassa skylt"}>
         <div className="jsf-sign-modal-header"><div><small>{selectedMarker?.position || "NY SKYLT"} · {draft.unplaced?"Utan placering":drawing.name}</small><h2>{readOnly?"Visa skylt":chosenArticle ? "Anpassa skylt" : "Välj skylt"}</h2></div><button type="button" onClick={() => { closeEditor(); }} aria-label="Stäng">✕</button></div>
         <div className="jsf-sign-modal-content">{error&&<p className="project-error" role="alert">{error}</p>}
           {readOnly&&!chosenArticle?<div className="jsf-sign-fields"><p>Artikeln saknas i artikelregistret.</p><p>Skylttext: {draft.text||"–"}</p><p>Anteckningar: {draft.notes||"–"}</p></div>:!chosenArticle ? <>{!registerMode&&!signOnly&&<section aria-label="Egna Corel-original" className="project-panel"><button type="button" className="project-secondary" onClick={()=>{setModalOpen(false);setCorelEditor({new:true});}}>Importera skylt från Corel</button>{!draft.unplaced&&(project.signs||[]).some(s=>s.kind==='svg')&&<><h3>Från projektets skyltlista</h3><div className="jsf-sign-products">{(project.signs||[]).filter(s=>s.kind==='svg').map(sign=><button key={sign.id} type="button" className="jsf-sign-product" disabled={busy} onClick={()=>placeCorel(sign)}><div className="jsf-sign-image"><Original project={project} sign={sign} headers={headers}/></div><strong>{sign.position} · {sign.name}</strong><span>{sign.widthMm} × {sign.heightMm} mm</span></button>)}</div></>}</section>}<div className="jsf-sign-categories"><button className={!categoryId ? "active" : ""} onClick={() => setCategoryId("")}>Alla artiklar</button>{categories.map(c => <button key={c.id} className={categoryId === c.id ? "active" : ""} onClick={() => setCategoryId(c.id)}>{categoryName(c)}</button>)}</div><div className="jsf-sign-products">{pickerArticles.map(a => <button type="button" key={a.id} className="jsf-sign-product" onClick={() => selectArticle(a)}><div className="jsf-sign-image">{a.image ? <img src={a.image} alt=""/> : <span>Ingen bild</span>}</div>{a!==elevatorEntry&&<small>Art. {a.articleNumber || a.number || "–"}</small>}<strong>{a===elevatorEntry?ELEVATOR_TITLE:a.name}</strong><span>{a===elevatorEntry?"Komplett hisstavla eller pappersutskrift":a.format || ""}</span></button>)}</div>{!availableArticles.length && <p>Inga artiklar i den valda gruppen.</p>}</> :
-          <form id="jsf-sign-form" onSubmit={saveMarker} className="jsf-sign-config"><fieldset disabled={readOnly} style={{display:"contents"}}><div className="jsf-sign-config-top">{!readOnly&&<button type="button" onClick={() => setDraft(d => ({ ...d, articleId: "" }))}>← Byt artikel</button>}<div>{(!isElevator||elevatorOption?.articleNumber)&&<small>ARTIKEL {elevatorOption?.articleNumber || decalArticleNumber(chosenArticle,formValues)}</small>}<h3>{isElevator?ELEVATOR_TITLE:chosenArticle.name}</h3>{!isElevator&&<p>{chosenArticle.format || chosenArticle.desc || ""}</p>}</div></div><div className="jsf-sign-config-grid"><div className="jsf-sign-preview"><ProjectProduct3DPreview key={chosenArticle.id} product={chosenArticle} form={formValues} readOnly={readOnly} onChange={readOnly?undefined:changes=>setFormValues(previous=>({...previous,...changes}))}><ProjectSignPreview onOTBoardChange={readOnly?undefined:otBoard=>setFormValues(previous=>({...previous,otBoard,otBoardEdited:true}))} onDibondChange={readOnly?undefined:sign=>setFormValues(previous=>({...previous,dibondSign:sign}))} product={chosenArticle} formValues={formValues} preview={preview} supported={previewSupported}/></ProjectProduct3DPreview></div><div className="jsf-sign-fields" tabIndex={0} role="region" aria-label="Skyltens inställningar"><h3>Produktuppgifter</h3>{isElevator?<ElevatorBoardConfigurator key={chosenArticle.id} product={chosenArticle} form={formValues} articles={articles} credential={headers["x-admin-password"]} onChange={updateBoardForm}/>:isOT?<OTBoardConfigurator key={chosenArticle.id} product={chosenArticle} form={formValues} credential={headers["x-admin-password"]} onChange={updateBoardForm}/>:(isHanging(chosenArticle)||roadSignModel(chosenArticle))?<HangingStackFields key={selected||"new"} product={chosenArticle} form={formValues} setForm={setFormValues} articles={articles} onRootChange={(article,form)=>{setDraft(previous=>({...previous,articleId:article.id}));setFormValues(form);}} symbolCredential={headers["x-admin-password"]}/>:DEFAULT_FIELD_ORDER.filter(key => key !== "quantity" && hasBadgeField(chosenArticle, key)).map(key => renderConfiguredField(key, { Field, selectedBadge: chosenArticle, productForm: formValues, updateFormValue, setProductForm: setFormValues, inputStyle, hideHelp:true, symbolCredential:headers["x-admin-password"] }))}{signOnly&&!isOT&&!isElevator&&<div className="jsf-sign-extra"><label htmlFor="project-sign-quantity">Antal</label><QuantityInput id="project-sign-quantity" min={1} max={10000} required value={draft.quantity} onChange={value=>setDraft(d=>({...d,quantity:value}))}/></div>}{registerMode && <label className="jsf-sign-extra">Senast kontrollerad<DatePicker value={draft.checkedAt || ""} onChange={e => setDraft(d => ({ ...d, checkedAt: e.target.value }))}/></label>}<label className="jsf-sign-extra">Anteckningar<textarea rows="2" value={draft.notes || ""} onChange={e => setDraft(d => ({ ...d, notes: e.target.value }))}/></label></div></div></fieldset></form>}
-        </div><div className="jsf-sign-modal-footer">{readOnly?<button type="button" className="project-secondary" onClick={()=>{setModalOpen(false);setSelected(null);}}>Stäng</button>:<>{selectedMarker&&!signOnly&&chosenArticle&&<button type="button" className="project-secondary" disabled={busy} onClick={()=>startDuplicate({...selectedMarker,...draft},formValues)}>Duplicera skylt</button>}{selectedMarker && !signOnly && <button type="button" className="jsf-delete-marker" disabled={busy} onClick={() => {setDeleteError('');setDeleteTarget(selectedMarker);}}>Ta bort skylt</button>}<button type="button" className="project-secondary" onClick={() => { closeEditor(); }}>Avbryt</button>{chosenArticle && <button type="submit" form="jsf-sign-form" className="project-primary" disabled={busy}>{busy ? "Sparar..." : registerMode ? "Spara befintlig skylt" : "Spara skylt i projektet"}</button>}</>}</div>
+          <form id="jsf-sign-form" onSubmit={saveMarker} className="jsf-sign-config"><fieldset disabled={readOnly} style={{display:"contents"}}><div className="jsf-sign-config-top">{!readOnly&&<button type="button" disabled={uploadingProduction||uploadingDecalArtwork} onClick={() => setDraft(d => ({ ...d, articleId: "" }))}>← Byt artikel</button>}<div>{(!isElevator||elevatorOption?.articleNumber)&&<small>ARTIKEL {elevatorOption?.articleNumber || decalArticleNumber(chosenArticle,formValues)}</small>}<h3>{isElevator?ELEVATOR_TITLE:chosenArticle.name}</h3>{!isElevator&&<p>{chosenArticle.format || chosenArticle.desc || ""}</p>}</div></div><div className="jsf-sign-config-grid"><div className="jsf-sign-preview"><ProjectProduct3DPreview key={chosenArticle.id} product={chosenArticle} form={formValues} readOnly={readOnly} onChange={readOnly?undefined:changes=>setFormValues(previous=>({...previous,...changes}))}><ProjectSignPreview onOTBoardChange={readOnly?undefined:otBoard=>setFormValues(previous=>({...previous,otBoard,otBoardEdited:true}))} onDibondChange={readOnly?undefined:sign=>setFormValues(previous=>({...previous,dibondSign:sign}))} product={chosenArticle} formValues={formValues} preview={preview} supported={previewSupported}/></ProjectProduct3DPreview></div><div className="jsf-sign-fields" tabIndex={0} role="region" aria-label="Skyltens inställningar"><h3>Produktuppgifter</h3>{!registerMode&&(isOT||isFixedDecal||chosenArticle.previewType==="dibond_sign")&&<SignArtworkField key={chosenArticle.id+"-production-artwork"} label="Produktionsoriginal" production value={formValues.projectProductionArtwork} onBusyChange={setUploadingProduction} credential={headers["x-admin-password"]} onChange={artwork=>setFormValues(form=>({...form,projectProductionArtwork:artwork}))}/>}{!registerMode&&isFixedDecal&&<SignArtworkField key={chosenArticle.id+"-visual-artwork"} label="Motiv för korrektur och 3D" value={formValues.dibondSign?.uploadedArtwork} credential={headers["x-admin-password"]} onChange={changeFixedDecalArtwork} onBusyChange={setUploadingDecalArtwork}/>}{isElevator?<ElevatorBoardConfigurator key={chosenArticle.id} product={chosenArticle} form={formValues} articles={articles} credential={headers["x-admin-password"]} onChange={updateBoardForm}/>:isOT?<OTBoardConfigurator projectArtwork={!registerMode} key={chosenArticle.id} product={chosenArticle} form={formValues} credential={headers["x-admin-password"]} onChange={updateBoardForm}/>:(isHanging(chosenArticle)||roadSignModel(chosenArticle))?<HangingStackFields key={selected||"new"} product={chosenArticle} form={formValues} setForm={setFormValues} articles={articles} onRootChange={(article,form)=>{setDraft(previous=>({...previous,articleId:article.id}));setFormValues(form);}} symbolCredential={headers["x-admin-password"]}/>:DEFAULT_FIELD_ORDER.filter(key => key !== "quantity" && hasBadgeField(chosenArticle, key)).map(key => renderConfiguredField(key, { Field, selectedBadge: chosenArticle, productForm: formValues, updateFormValue, setProductForm: setFormValues, inputStyle, hideHelp:true, compactDoorFields:true, projectArtwork:!registerMode, symbolCredential:headers["x-admin-password"] }))}{signOnly&&!isOT&&!isElevator&&<div className="jsf-sign-extra"><label htmlFor="project-sign-quantity">Antal</label><QuantityInput id="project-sign-quantity" min={1} max={10000} required value={draft.quantity} onChange={value=>setDraft(d=>({...d,quantity:value}))}/></div>}{registerMode && <label className="jsf-sign-extra">Senast kontrollerad<DatePicker value={draft.checkedAt || ""} onChange={e => setDraft(d => ({ ...d, checkedAt: e.target.value }))}/></label>}<label className="jsf-sign-extra">Anteckningar<textarea rows="2" value={draft.notes || ""} onChange={e => setDraft(d => ({ ...d, notes: e.target.value }))}/></label></div></div></fieldset></form>}
+        </div><div className="jsf-sign-modal-footer">{readOnly?<button type="button" className="project-secondary" onClick={()=>{setModalOpen(false);setSelected(null);}}>Stäng</button>:<>{selectedMarker&&!signOnly&&chosenArticle&&<button type="button" className="project-secondary" disabled={busy} onClick={()=>startDuplicate({...selectedMarker,...draft},formValues)}>Duplicera skylt</button>}{selectedMarker && !signOnly && <button type="button" className="jsf-delete-marker" disabled={busy} onClick={() => {setDeleteError('');setDeleteTarget(selectedMarker);}}>Ta bort skylt</button>}<button type="button" className="project-secondary" onClick={() => { closeEditor(); }}>Avbryt</button>{chosenArticle && <button type="submit" form="jsf-sign-form" className="project-primary" disabled={busy||uploadingProduction||uploadingDecalArtwork}>{busy ? "Sparar..." : registerMode ? "Spara befintlig skylt" : "Spara skylt i projektet"}</button>}</>}</div>
       </div>
     </div>}
     {deleteTarget&&<OrderDeleteDialog entityLabel="skylt" contextLabel="SKYLT" reference={label(deleteTarget)} busy={busy} error={deleteError} onClose={()=>{if(!busy)setDeleteTarget(null);}} onConfirm={deleteMarker} description={<>Vill du ta bort <strong>{label(deleteTarget)}</strong>? Skylten och dess markering på ritningen tas bort. Redan sparade korrekturversioner finns kvar.</>}/>}

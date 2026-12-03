@@ -1,5 +1,6 @@
 import DatePicker from '../../components/forms/DatePicker';
 import OrderPdfAttachments from "../../components/orders/OrderPdfAttachments";
+import OrderProofModal from "../../components/orders/OrderProofModal";
 import { useMemo, useState } from "react";
 import PageContainer from "../../components/layout/PageContainer";
 import { AdminLayout } from "../../components/admin/AdminNavigation";
@@ -55,6 +56,7 @@ export default function AdminApprovalOrdersPage({
   onOpenPortal, onOpenProfile,
 }) {
   const [selectedId, setSelectedId] = useState(null);
+  const [showOrderProof, setShowOrderProof] = useState(false);
   const [plans, setPlans] = useState({});
   const currentYear = new Date().getFullYear();
   const departments = ["Layout", "Produktion", "Montering", "Packning"];
@@ -227,6 +229,7 @@ export default function AdminApprovalOrdersPage({
                   </section>
                   <div className="order-total"><span>Ordersumma</span><strong>{money(selectedOrder.orderTotal)}</strong></div>
                   <div className="approval-actions">
+                    <button type="button" className="secondary" onClick={() => setShowOrderProof(true)}>Internt korrektur</button>
                     <button type="button" className="secondary" disabled={busy} onClick={() => setApproval("needs_info")}>Behöver kompletteras</button>
                     <button type="button" className="primary" disabled={busy} onClick={() => setApproval("approve")}>{busy ? "Sparar ..." : "Godkänn order"}</button>
                   </div>
@@ -244,6 +247,7 @@ export default function AdminApprovalOrdersPage({
           .approval-detail{padding:22px;min-height:560px}.detail-head{display:flex;justify-content:space-between;gap:18px;align-items:flex-start;padding-bottom:18px;border-bottom:1px solid ${LINE}}.detail-ref{font-size:11px;color:${GREEN};font-weight:800}.detail-head h2{font-size:25px;margin:5px 0 3px}.detail-head p{font-size:12px;color:${MUTED};margin:0}.detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}.info-block{border:1px solid #edf0ed;border-radius:12px;padding:14px;background:#fcfcfb}.info-block h3,.items-title h3{font-size:13px;margin:0 0 11px}.info-block p{display:grid;grid-template-columns:105px 1fr;gap:8px;margin:7px 0;font-size:11px}.info-block b{color:${MUTED};font-weight:600}.message-box{background:#f6f8f6;border-radius:12px;padding:13px 14px;margin:10px 0 17px;font-size:11px}.message-box b{font-size:11px}.message-box p{margin:5px 0 0;color:#505652}.items-title{display:flex;justify-content:space-between;align-items:center;margin:19px 0 9px}.items-title h3{margin:0}.items-title span{font-size:10px;color:${MUTED}}.items-list{display:grid;gap:8px}.item-row{display:grid;grid-template-columns:28px 1fr;gap:10px;border:1px solid #e8ebe8;border-radius:12px;padding:12px}.item-index{width:26px;height:26px;border-radius:8px;background:#f0f3f0;display:grid;place-items:center;font-size:10px;font-weight:800}.item-heading{display:flex;justify-content:space-between;gap:14px}.item-heading>div:first-child{display:grid;gap:2px}.item-heading strong{font-size:12px}.item-heading span{font-size:9px;color:${MUTED}}.item-price{text-align:right;display:grid;gap:2px}.item-price strong{font-size:11px}.item-price span{font-size:10px;color:${MUTED}}.item-data{display:flex;flex-wrap:wrap;gap:6px 15px;margin-top:9px}.item-data span{display:flex;gap:5px;font-size:10px;color:#4f5551}.item-data b{color:#858a86;font-weight:600}.order-total{display:flex;justify-content:space-between;align-items:center;margin-top:14px;border-top:1px solid ${LINE};padding:17px 2px 2px}.order-total span{font-size:12px}.order-total strong{font-size:22px}.approval-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}.approval-actions button{border-radius:10px;min-height:43px;padding:0 17px;font:inherit;font-size:12px;font-weight:800;cursor:pointer}.approval-actions .secondary{background:#fff;border:1px solid ${LINE};color:#464b48}.approval-actions .primary{background:${GREEN};border:1px solid ${GREEN};color:#fff}.approval-actions button:disabled{opacity:.6;cursor:wait}.empty-detail{min-height:500px;display:grid;place-items:center;color:${MUTED};font-size:13px}
           @media(max-width:1000px){.approval-layout{grid-template-columns:1fr}.approval-list{max-height:none}.approval-detail{min-height:0}}@media(max-width:720px){.approval-page{padding:24px 14px 40px}.approval-head h1{font-size:30px}.approval-count{display:none}.detail-grid{grid-template-columns:1fr}.item-heading{display:block}.item-price{text-align:left;margin-top:8px}.approval-actions{display:grid}.approval-actions button{width:100%}}
         `}</style>
+        {showOrderProof && selectedOrder && <OrderProofModal key={selectedOrder.id} order={selectedOrder} credential={adminPassword} onClose={() => setShowOrderProof(false)}/>}
       </AdminLayout>
     </PageContainer>
   );

@@ -10,6 +10,7 @@ const crypto = require("crypto");
 const { getNameBadgeCartAdditions } = require("../src/data/nameBadge0201");
 const { getHangingBackTextFields } = require("../src/data/hangingSignBackText");
 const {greenTargetsEnabled}=require('../src/data/hangingTargetRules');
+const {hangingSplitText}=require('../src/data/hangingSplit');
 const {normalizeDoorTextReference}=require('../src/data/doorTextReference');
 const {getOTBoardSelection}=require('../src/data/otBoardSelection');
 
@@ -62,7 +63,7 @@ function groupProjectOrderItems(items) {
   return [...groups.values()];
 }
 
-const CONFIGURATION_FIELDS = ["otBoardId","hangingTargetPosition","hangingTargetRows","hangingTargetRowAssignments","hangingSignWithoutText","parkingSignConfig","parkingSymbols","parkingWithoutText","destinationCube","orgLine1", "orgLine2", "name", "title", "titleLine2", "professionChoiceId", "fastening", "extraMagnets", "color", "textColor", "customText", "customTextLine1", "customTextLine2", "doorHeading", "doorName", "doorTitle", "doorExtra", "doorMiddleName", "doorMiddleTitle", "doorUseLine2", "doorUseName", "doorUseTitle", "doorUseNumber", "doorNumber", "doorNumberSide", "doorUseSymbol", "doorSymbol", "doorSymbolName", "doorSymbolSide", "arrowPlacement", "arrowDirection", "leftArrowDirection", "rightArrowDirection", "hangingSignSymbol", "hangingSignSymbols", "hangingSignTextMode"];
+const CONFIGURATION_FIELDS = ["otBoardId","hangingTargetPosition","hangingTargetRows","hangingTargetRowAssignments","hangingSignWithoutText","parkingSignConfig","parkingSymbols","parkingWithoutText","destinationCube","orgLine1", "orgLine2", "name", "title", "titleLine2", "professionChoiceId", "fastening", "extraMagnets", "color", "textColor", "customText", "customTextLine1", "customTextLine2", "doorHeading", "doorName", "doorTitle", "doorExtra", "doorSideText", "doorSideTextSide", "doorMiddleName", "doorMiddleTitle", "doorUseLine2", "doorUseName", "doorUseTitle", "doorUseNumber", "doorNumber", "doorNumberSide", "doorUseSymbol", "doorSymbol", "doorSymbolName", "doorSymbolSide", "arrowPlacement", "arrowDirection", "leftArrowDirection", "rightArrowDirection", "hangingSignSymbol", "hangingSignSymbols", "hangingSignTextMode"];
 
 function buildProjectOrderItems(markers, articles) {
   return expandHangingStackMarkers(markers,articles).map(marker => {
@@ -71,6 +72,7 @@ function buildProjectOrderItems(markers, articles) {
       if (!article) return null;
       const quantity = Number(marker.quantity || 1);
       const configuration = normalizeBraLivForm(article,marker.configuration || {});
+      const markerText=article.productType==='pendlad_skylt'&&configuration.customTextLine2?'':marker.text||'';
       const ot = getOTBoardSelection(article,configuration);
       const elevator = configuration.elevatorBoard;
       const lift = configuration.elevatorBoardVariant;
@@ -78,7 +80,7 @@ function buildProjectOrderItems(markers, articles) {
       if (isAreaPriced(article) && !areaPrice) return null;
       const unitPrice = Number(marker.price ?? areaPrice?.unitPrice ?? ot?.unitPrice ?? article.price ?? article.unitPrice ?? 0);
       if (!Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(unitPrice) || unitPrice < 0) return null;
-      const signFields = {...Object.fromEntries([...CONFIGURATION_FIELDS,'vinylTextHeightMm','vinylFontWeight','poleHeightMm'].filter(key => configuration[key] !== undefined).map(key => [key,configuration[key]])),...(article.vinylText?{vinylText:true,hangingSignTextOnly:true,hangingSignSides:1}:{}), ...(article.productType === "pendlad_skylt" ? {...getHangingBackTextFields(article, configuration),...hangingAppearanceFields(article),hangingSignTargetsEnabled:greenTargetsEnabled(article)} : {})};
+      const signFields = {...Object.fromEntries([...CONFIGURATION_FIELDS,'hangingSplit','hangingSymbolPosition','hangingSymbolRowAssignments','hangingTextHeightMm','vinylTextHeightMm','vinylFontWeight','poleHeightMm'].filter(key => configuration[key] !== undefined).map(key => [key,configuration[key]])),...(article.vinylText?{vinylText:true,hangingSignTextOnly:true,hangingSignSides:1}:{}), ...(article.productType === "pendlad_skylt" ? {...getHangingBackTextFields(article, configuration),...hangingAppearanceFields(article),hangingSignTargetsEnabled:greenTargetsEnabled(article)} : {})};
       const boardFields = ot ? {
         previewType:"ot_board",otBoard:ot.board,otBoardName:ot.name,otBoardLocation:ot.location,
         format:`${ot.board.widthMm} × ${ot.board.heightMm} mm`
@@ -91,7 +93,7 @@ function buildProjectOrderItems(markers, articles) {
       return {...signFields,...areaPrice,...(article.previewType==='dibond_sign'?{dibondSign:configuration.dibondSign,dibondConfig:article.dibondConfig,...(configuration.dibondSign?.outdoorSign?{extraFields:outdoorOrderFields(configuration.dibondSign)}:{})}:{}),...(article.previewType==='door_sign'?{doorSignTextEnabled:article.doorSignTextEnabled!==false,doorSignTextConfig:configuration.doorSignTextConfig||normalizeDoorTextReference(article).doorSignTextConfig}:{}),...(article.nameBadgePreset ? {nameBadgePreset:article.nameBadgePreset,nameBadgePreviewImage:article.nameBadgePreviewImage} : {}),...(article.previewType==="parking_sign"?{parkingSignConfig:configuration.parkingSignConfig||article.parkingSignConfig}:{}),salesUnit:getSalesUnit(article),previewType:article.previewType,format:isParkingPole(article)?poleFormat(configuration):configuration.dibondSign?.outdoorSign?outdoorFormat(configuration.dibondSign):configuration.dibondSign?`${configuration.dibondSign.widthMm} \u00d7 ${configuration.dibondSign.heightMm} mm`:areaPrice?.format || article.format || "",desc:marker.description || article.desc || "",...(marker.material?{material:marker.material}:{}),categoryId:article.categoryId || "",id:crypto.randomUUID(), articleId:article.id, articleNumber:decalArticleNumber(article,configuration),
         badgeName:marker.name || article.name || article.title || article.articleNumber, productType:article.productType || "standard",
         productTypeLabel:article.productTypeLabel || article.group || "Artikel",quantity,unitPrice,
-        lineTotal:Math.round(quantity*unitPrice*100)/100,currency:"SEK",customText:configuration.hangingSignWithoutText?"":configuration.customText || configuration.customTextLine1 || configuration.doorHeading || marker.text || "",
+        lineTotal:Math.round(quantity*unitPrice*100)/100,currency:"SEK",customText:configuration.hangingSplit&&configuration.hangingSplit.front!==false?hangingSplitText(configuration.hangingSplit):configuration.hangingSignWithoutText?"":configuration.customText || configuration.customTextLine1 || configuration.doorHeading || markerText,
         symbols:marker.symbols || "", notes:marker.notes || "", position:marker.unplaced===true?"":marker.position,
         drawingName:marker.unplaced===true?"":marker.drawingName, projectMarkerId:marker.id,
         configuration: areaPrice ? {...marker.configuration,...areaPrice,quantity:1} : article.productType === "pendlad_skylt" ? {...configuration,...getHangingBackTextFields(article,configuration),hangingBackInitialized:undefined} : marker.configuration || {},

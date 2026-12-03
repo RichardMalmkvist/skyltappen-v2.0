@@ -1,15 +1,19 @@
+import {Fragment} from 'react';
 import ParkingPoleFields from '../components/products/ParkingPoleFields';
 import ParkingSymbolFields from '../components/products/ParkingSymbolFields';
 import OptionSwitch from '../components/forms/OptionSwitch';
+import HangingSplitFields from '../components/products/HangingSplitFields';
+import {supportsHangingSplit} from './hangingSplit';
 import StudioDoorFields from '../components/products/StudioDoorFields';
+import DoorHeadingFields from '../components/products/DoorHeadingFields';
+import DoorSideTextFields from '../components/products/DoorSideTextFields';
 import BraLivBadgeField from '../components/products/BraLivBadgeField';
 import {isBraLivBadge} from './braLivNameBadges';
 import QuantityInput from "../components/forms/QuantityInput";
-import {HANGING_TARGET_KEYS,hangingTargetFields} from "./hangingTargetLayout";
 import HangingSymbolFields from "../components/products/HangingSymbolFields";
 import {getSalesUnit} from "./salesUnits";
 import DestinationCubeFields from "../components/products/DestinationCubeFields";
-import { isDoubleLineHangingSign, getHangingBackForm, BACK_SELECTION_KEYS } from "./hangingSignBackText";
+import { customizeHangingBack, isDoubleLineHangingSign, getHangingBackForm, BACK_SELECTION_KEYS } from "./hangingSignBackText";
 import AreaDimensionsFields from "../components/products/AreaDimensionsFields";
 import DibondFields from "../components/products/DibondFields";
 import { getDoorSignExamples } from "./doorSignExamples";
@@ -111,25 +115,27 @@ function createTextFieldRenderer(fieldKey) {
       );
     }
 
-    // Keep the existing two-line order/production fields behind one text control.
-    if (fieldKey === "customText" && selectedBadge?.doorSignTextConfig?.layoutMode === "tactile") {
+    if (fieldKey === "customText" && (selectedBadge?.doorSignTextConfig?.layoutMode === "tactile" || selectedBadge?.previewType === 'door_sign')) {
       return (
-        <Field key="tactileDoorText" label={label} htmlFor="customText">
+        <Fragment key="tactileDoorText">
+        <Field label={label} htmlFor="customText">
           <textarea
             id="customText"
-            rows={2}
+            rows={3}
             placeholder={placeholder}
             style={{...inputStyle,resize:"vertical"}}
             value={[productForm.customText || "", ...(productForm.doorUseLine2 ? [productForm.customTextLine2 || ""] : [])].join("\n")}
             onChange={event=>{
-              const lines=event.target.value.replace(/\r\n?/g,"\n").split("\n").slice(0,2)
+              const lines=event.target.value.replace(/\r\n?/g,"\n").split("\n").slice(0,3)
                 .map(line=>maxLength?line.slice(0,maxLength):line);
               updateFormValue("customText",lines[0]);
-              updateFormValue("customTextLine2",lines[1] || "");
+              updateFormValue("customTextLine2",lines.slice(1).join('\n'));
               updateFormValue("doorUseLine2",lines.length>1);
             }}
           />
         </Field>
+        <DoorSideTextFields {...{Field,productForm,updateFormValue,inputStyle}}/>
+        </Fragment>
       );
     }
 
@@ -335,7 +341,10 @@ function createNumberFieldRenderer(fieldKey, config = {}) {
 
 function renderDoorHeadingField({ Field, selectedBadge, productForm, updateFormValue, inputStyle, compactDoorFields }) {
   const isPersonalDoor = isPersonalDoorSign(selectedBadge);
-  if (!isPersonalDoor) return createTextFieldRenderer("doorHeading")({ Field, selectedBadge, productForm, updateFormValue, inputStyle });
+  if (!isPersonalDoor) return <Fragment key="doorHeading">
+    <DoorHeadingFields {...{Field,productForm,updateFormValue,inputStyle}}/>
+    <DoorSideTextFields {...{Field,productForm,updateFormValue,inputStyle}}/>
+  </Fragment>;
 
   if(compactDoorFields||String(selectedBadge.articleNumber)==='0616')return <StudioDoorFields key="doorHeading" {...{Field,selectedBadge,productForm,updateFormValue,inputStyle}}/>;
 
@@ -402,16 +411,7 @@ function renderDoorHeadingField({ Field, selectedBadge, productForm, updateFormV
 
   return (
     <div key="doorHeading" style={{display:"grid",gap:14}}>
-      <Field label="Text" htmlFor="doorHeading"><textarea id="doorHeading" rows={3} placeholder={getDoorSignExamples(selectedBadge).heading} style={inputStyle}
-        value={[productForm.doorHeading || productForm.customText || "", ...(productForm.doorUseLine2 ? [productForm.doorExtra || ""] : productForm.customTextLine2 ? [productForm.customTextLine2] : [])].join("\n")}
-        onChange={e=>{
-          const lines=e.target.value.split(/\r?\n/).slice(0,3);
-          updateFormValue("doorHeading",lines[0]);
-          updateFormValue("doorUseLine2",lines.length>1);
-          updateFormValue("doorExtra",lines.slice(1).join("\n"));
-          updateFormValue("customText","");
-          updateFormValue("customTextLine2","");
-        }}/></Field>
+      <DoorHeadingFields {...{Field,productForm,updateFormValue,inputStyle}} placeholder={getDoorSignExamples(selectedBadge).heading}/>
       <div style={{display:"grid",gap:8}}>
         <div style={{fontWeight:700,fontSize:14}}>Lägg till fler uppgifter</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
@@ -424,6 +424,7 @@ function renderDoorHeadingField({ Field, selectedBadge, productForm, updateFormV
       {productForm.doorUseName ? <Field label="Namn" htmlFor="doorName"><textarea id="doorName" rows={2} placeholder={getDoorSignExamples(selectedBadge).name} style={inputStyle} value={productForm.doorName || ""} onChange={e=>updateFormValue("doorName",e.target.value.split(/\r?\n/).slice(0,2).join("\n"))}/></Field> : null}
       {productForm.doorUseTitle ? field("doorTitle","Titel",getDoorSignExamples(selectedBadge).title,true) : null}
       {hasBadgeField(selectedBadge,"doorNumber") && productForm.doorUseNumber ? renderDoorNumberInputs({Field,productForm,updateFormValue,inputStyle}) : null}
+      <DoorSideTextFields {...{Field,productForm,updateFormValue,inputStyle}}/>
       {hasBadgeField(selectedBadge,"doorSymbol") && productForm.doorUseSymbol ? renderDoorSymbolInputs({Field,productForm,updateFormValue,inputStyle}) : null}
     </div>
   );
@@ -470,36 +471,24 @@ function renderDoorSymbolField({Field,selectedBadge,productForm,updateFormValue,
 }
 
 function renderHangingBackText({Field, selectedBadge, productForm, updateFormValue, setProductForm, inputStyle}) {
-  const enabled = Boolean(productForm.hangingSignDifferentBackText);
+  const separate=productForm.hangingSplit?.back===false;
+  const enabled = separate||Boolean(productForm.hangingSignDifferentBackText);
   const doubleLine = isDoubleLineHangingSign(selectedBadge, productForm);
   const backForm = getHangingBackForm(productForm);
-  const backContext = {selectedBadge, fieldId:"backHangingSignSymbols", productForm:backForm, updateFormValue:(key,value)=>updateFormValue(BACK_SELECTION_KEYS[key],value)};
+  const backContext = {selectedBadge:selectedBadge.hangingSignBackDefaultText?{...selectedBadge,categoryId:'grön'}:selectedBadge, fieldId:"backHangingSignSymbols", productForm:backForm, updateFormValue:(key,value)=>updateFormValue(BACK_SELECTION_KEYS[key],value)};
   const setBackArrow = (placement,direction) => setProductForm(previous=>({...previous,
     backArrowPlacement:placement,backArrowDirection:direction,
     backLeftArrowDirection:placement === "left" ? direction || "none" : "none",
     backRightArrowDirection:placement === "right" ? direction || "none" : "none"}));
-  const toggle = checked => setProductForm(previous=>{
-    if (!checked || previous.hangingBackInitialized) return {...previous,hangingSignDifferentBackText:checked};
-    const mirror = direction => ({left:"right",right:"left"})[direction] || direction;
-    const placement = previous.arrowPlacement === "left" ? "right" : previous.arrowPlacement === "right" ? "left" : "none";
-    const direction = mirror(previous.arrowDirection || "");
-    return {...previous,hangingSignDifferentBackText:true,hangingBackInitialized:true,
-      backTextLine1:previous.customTextLine1 || previous.customText || "",backTextLine2:previous.customTextLine2 || "",
-      backArrowPlacement:placement,backArrowDirection:direction,
-      backLeftArrowDirection:placement === "left" ? direction || "none" : "none",
-      backRightArrowDirection:placement === "right" ? direction || "none" : "none",
-      ...Object.fromEntries(HANGING_TARGET_KEYS.map(key=>[BACK_SELECTION_KEYS[key],hangingTargetFields(previous)[key]])),
-      backHangingSignSymbols:previous.hangingSignSymbols || (previous.hangingSignSymbol && previous.hangingSignSymbol !== "none" ? [previous.hangingSignSymbol] : []),
-      backHangingSignSymbol:previous.hangingSignSymbol || "none",backHangingUseSymbols:previous.hangingUseSymbols,backHangingUseTargets:previous.hangingUseTargets};
-  });
+  const toggle = checked => setProductForm(previous=>customizeHangingBack(previous,checked,selectedBadge.hangingSignBackDefaultText));
   return <div key="hangingBackText" style={{display:"grid",gap:12}}>
-    <OptionSwitch label="Anpassa baksidan" checked={enabled} onChange={toggle}/>
+    {!separate&&<OptionSwitch label="Anpassa baksidan" checked={enabled} onChange={toggle}/>}
     {enabled && <section aria-label="Baksida" style={{display:"grid",gap:14,borderTop:"1px solid #eee",paddingTop:14}}>
       {!backForm.hangingSignWithoutText&&<Field label={doubleLine ? "Baksida – textrad 1" : "Baksida – text"} htmlFor="backTextLine1">
-        <input id="backTextLine1" type="text" required value={productForm.backTextLine1 || ""} onChange={e=>updateFormValue("backTextLine1",e.target.value)} style={inputStyle}/>
+        <input id="backTextLine1" type="text" required={!doubleLine} value={productForm.backTextLine1 || ""} onChange={e=>updateFormValue("backTextLine1",e.target.value)} style={inputStyle}/>
       </Field>}
       {doubleLine&&!backForm.hangingSignWithoutText && <Field label="Baksida – textrad 2" htmlFor="backTextLine2">
-        <input id="backTextLine2" type="text" required value={productForm.backTextLine2 || ""} onChange={e=>updateFormValue("backTextLine2",e.target.value)} style={inputStyle}/>
+        <input id="backTextLine2" type="text" value={productForm.backTextLine2 || ""} onChange={e=>updateFormValue("backTextLine2",e.target.value)} style={inputStyle}/>
       </Field>}
       <Field label="Baksida – pilplacering" htmlFor="backArrowPlacement">
         <select id="backArrowPlacement" style={inputStyle} value={backForm.arrowPlacement || "none"} onChange={e=>{
@@ -517,12 +506,21 @@ function renderHangingBackText({Field, selectedBadge, productForm, updateFormVal
 }
 
 export const FIELD_RENDERERS = {
+  hangingTextHeightMm: ({Field,productForm,updateFormValue,inputStyle})=>(
+    <Field key="hangingTextHeightMm" label="Texthöjd" htmlFor="hangingTextHeightMm">
+      <select id="hangingTextHeightMm" style={inputStyle} value={Number(productForm.hangingTextHeightMm)===40?40:70} onChange={event=>updateFormValue('hangingTextHeightMm',Number(event.target.value))}>
+        <option value={70}>70 mm</option>
+        <option value={40}>40 mm</option>
+      </select>
+    </Field>
+  ),
+  hangingSplit: context=><HangingSplitFields key="hangingSplit" {...context} doubleSided={hasBadgeField(context.selectedBadge,'hangingBackText')}/>,
   vinylTextOptions: ({Field,selectedBadge,productForm,updateFormValue,inputStyle})=><div key="vinylTextOptions" style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',gap:12}}><Field label="Texthöjd (mm)" htmlFor="vinylTextHeightMm"><input id="vinylTextHeightMm" type="number" min="1" max="500" step="0.1" required value={productForm.vinylTextHeightMm??selectedBadge?.defaultVinylTextHeightMm??40} style={inputStyle} onChange={event=>updateFormValue('vinylTextHeightMm',event.target.value)}/></Field><Field label="Textstil" htmlFor="vinylFontWeight"><select id="vinylFontWeight" value={productForm.vinylFontWeight??selectedBadge?.defaultVinylFontWeight??400} style={inputStyle} onChange={event=>updateFormValue('vinylFontWeight',Number(event.target.value))}><option value={400}>Arial Regular</option><option value={700}>Arial Bold – fet</option></select></Field></div>,
   hangingBackText: renderHangingBackText,
   poleHeight: ({productForm,updateFormValue})=><ParkingPoleFields key="poleHeight" form={productForm} onChange={value=>updateFormValue("poleHeightMm",value)}/>,
   areaDimensions: ({selectedBadge,productForm,updateFormValue,inputStyle}) => <AreaDimensionsFields key="areaDimensions" product={selectedBadge} form={productForm} onChange={updateFormValue} inputStyle={inputStyle}/>,
   destinationCube: ({selectedBadge,productForm,setProductForm,inputStyle}) => <DestinationCubeFields product={selectedBadge} key="destinationCube" form={productForm} inputStyle={inputStyle} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
-  dibond: ({selectedBadge,productForm,setProductForm,hideHelp=false,symbolCredential,editorView})=><DibondFields editorView={editorView} symbolCredential={symbolCredential} showHelp={!hideHelp} key="dibond" product={selectedBadge} form={productForm} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
+  dibond: ({selectedBadge,productForm,setProductForm,hideHelp=false,symbolCredential,editorView,projectArtwork})=><DibondFields projectArtwork={projectArtwork} editorView={editorView} symbolCredential={symbolCredential} showHelp={!hideHelp} key="dibond" product={selectedBadge} form={productForm} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
   doorSymbol: renderDoorSymbolField,
   doorNumber: renderDoorNumberField,
   name: createTextFieldRenderer("name"),
@@ -568,6 +566,8 @@ export const DEFAULT_FIELD_ORDER = [
   "titleLine2",
   "orgLine1",
   "orgLine2",
+  "hangingTextHeightMm",
+  "hangingSplit",
   "customText",
   "vinylTextOptions",
   "customTextLine1",
@@ -590,6 +590,11 @@ export const DEFAULT_FIELD_ORDER = [
 ];
 
 export function renderConfiguredField(fieldKey, context) {
+  const split=context.productForm?.hangingSplit;
+  if(split&&supportsHangingSplit(context.selectedBadge)){
+    if(fieldKey==='hangingBackText'&&split.back!==false)return null;
+    if(split.front!==false&&['customText','customTextLine1','customTextLine2','arrowPlacement','arrowDirection','leftArrowDirection','rightArrowDirection','hangingSignSymbol','hangingSignSymbols'].includes(fieldKey))return null;
+  }
   const renderer = FIELD_RENDERERS[fieldKey];
 
   if (!renderer) {

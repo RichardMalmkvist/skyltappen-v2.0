@@ -57,5 +57,22 @@ export function AdminSidebar({active,role='admin',user,onLogout,onOpenProfile,..
 }
 
 export function AdminLayout({active,children,dark=false,...handlers}){
- return <div className={`jsf-admin-layout ${dark?'dark':'light'} jsf-minimal jsf-calm-workspace jsf-molded-navigation ${['planning','orders'].includes(active)?'':'jsf-workspace'}`}><AdminSidebar active={active} {...handlers}/><div className="jsf-admin-content">{children}</div></div>;
+ const [storageStatus,setStorageStatus]=useState(null);
+ useEffect(()=>{
+  if(process.env.NODE_ENV!=='development')return;
+  const controller=new AbortController();
+  fetch('/api/health',{signal:controller.signal,cache:'no-store'})
+   .then(response=>response.ok?response.json():null)
+   .then(status=>{if(!controller.signal.aborted)setStorageStatus(status);})
+   .catch(()=>{});
+  return ()=>controller.abort();
+ },[]);
+ return <div className={`jsf-admin-layout ${dark?'dark':'light'} jsf-minimal jsf-calm-workspace jsf-molded-navigation ${['planning','orders'].includes(active)?'':'jsf-workspace'}`}><AdminSidebar active={active} {...handlers}/><div className="jsf-admin-content">
+  {storageStatus?.temporaryStorage&&<p role="status" style={{margin:'0',padding:'10px 16px',background:'#fff2d6',color:'#654000',fontSize:13}}>
+   Testläge med tillfällig lagring. Ändringar försvinner vid omstart. För ändringar du vill behålla, anslut utvecklingsmiljön till Azure.
+  </p>}
+  {storageStatus?.localStorage&&<p role="status" style={{margin:'0',padding:'8px 16px',background:'#eef5ef',color:'#244931',fontSize:13}}>
+   Lokal utvecklingslagring. Ändringar sparas på den här datorn och finns kvar efter omstart.
+  </p>}
+  {children}</div></div>;
 }

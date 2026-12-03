@@ -90,6 +90,7 @@ function findMissingReferences(metadata, artwork, keys) {
   function checkDesign(value) {
     if (!value || typeof value !== "object") return;
     if (value.uploadedArtwork?.id) requireBlob(`sign-artworks/${value.uploadedArtwork.id}.json`);
+    if (value.projectProductionArtwork?.id) requireBlob(`sign-artworks/${value.projectProductionArtwork.id}.json`);
     checkSymbol(value.image);
     for (const item of Object.values(value)) checkDesign(item);
   }
@@ -125,7 +126,15 @@ function findMissingReferences(metadata, artwork, keys) {
   return [...missing].sort();
 }
 
-async function planImport(directory, {allowMissingMetadata = false, includeUsers = true} = {}) {
+async function planImport(directory, {allowMissingMetadata = false, includeUsers = true, devData = false} = {}) {
+  if(devData){
+    await readSource(path.join(directory,".initialized"));
+    const names=new Set([...Object.keys(DIRECTORIES),...JSON_FILES.map(entry=>entry.blob||entry.file),".initialized"]);
+    for(const entry of await fs.readdir(directory,{withFileTypes:true})){
+      if(!names.has(entry.name)&&!(entry.isFile()&&entry.name.endsWith(".tmp")))
+        throw new Error("Oväntad fil eller mapp i den lokala lagringen: "+entry.name);
+    }
+  }
   const files = [], metadata = {}, artwork = [];
   for (const [folder,extensions] of Object.entries(DIRECTORIES)) {
     for (const name of await listDirectory(directory,folder,extensions,true)) {
@@ -143,15 +152,15 @@ async function planImport(directory, {allowMissingMetadata = false, includeUsers
   }
   for (const {file,blob = file,array,arrays,optional} of JSON_FILES) {
     if (!includeUsers && file === "users.json") continue;
-    const source = path.join(directory,file);
-    const bytes = await readSource(source,optional || allowMissingMetadata);
+    const source = path.join(directory,devData?blob:file);
+    const bytes = await readSource(source,optional || allowMissingMetadata || devData);
     if (!bytes) continue;
     const data = readJson(bytes,file);
     if (array ? !Array.isArray(data) : !data || typeof data !== "object" || Array.isArray(data) || arrays?.some(key => !Array.isArray(data[key]))) {
       throw new Error("Källdata har oväntat format: " + file);
     }
     metadata[file] = data;
-    files.push({file:source,blob,mime:CONTENT_TYPES[".json"],hash:checksum(bytes),size:bytes.length});
+    files.push({file:source,blob,...(devData?{archivePath:file}:{}),mime:CONTENT_TYPES[".json"],hash:checksum(bytes),size:bytes.length});
   }
   const missing = findMissingReferences(metadata,artwork,new Set(files.map(file => file.blob)));
   return {
@@ -159,11 +168,16 @@ async function planImport(directory, {allowMissingMetadata = false, includeUsers
     summary:{
       användare:metadata["users.json"]?.length ?? 0,
       artiklar:metadata["catalog-v2.local.json"]?.articles.length ?? 0,
+      kategorier:metadata["catalog-v2.local.json"]?.categories.length ?? 0,
       ordrar:metadata["orders.json"]?.length ?? 0,
       projekt:metadata["projects.json"]?.length ?? 0,
+      projektmappar:metadata["project-folders.json"]?.folders.length ?? 0,
       korrekturversioner:metadata["project-proof-workflow.json"]?.proofs.length ?? 0,
       ritningsobjekt:metadata["drawing-library.json"]?.items.length ?? 0,
+      ritningsmappar:metadata["drawing-library.json"]?.folders.length ?? 0,
+      dibondsymboler:metadata["dibond-symbols.json"]?.length ?? 0,
       filer:files.length,
+      byte:files.reduce((sum,file) => sum + file.size,0),
       megabyte:Math.round(files.reduce((sum,file) => sum + file.size,0) / 1_000_000)
     }
   };
@@ -175,12 +189,38 @@ async function readPlannedFile(file) {
   return bytes;
 }
 
-async function importData({plan, accountName, connectionString}) {
-  if (plan.missing.length) throw new Error("Importen avbröts. Källdata refererar till filer som saknas.");
+function targetContainer(accountName, connectionString) {
   if (!connectionString || !accountName) throw new Error("Ange det nya lagringskontot och JSF_NEW_AZURE_STORAGE_CONNECTION_STRING.");
   const service = BlobServiceClient.fromConnectionString(connectionString);
   if (service.accountName !== accountName) throw new Error("Anslutningssträngen hör inte till det angivna lagringskontot.");
-  const container = service.getContainerClient("orders");
+  return service.getContainerClient("orders");
+}
+
+function planManifest(plan, root, {devData=false} = {}) {
+  return {version:1, ...(devData?{source:"development"}:{}), summary:plan.summary, files:plan.files.map(({file,blob,hash,size,archivePath}) => ({
+    path:archivePath||path.relative(root,file).split(path.sep).join("/"), blob, sha256:hash, bytes:size,
+  }))};
+}
+
+async function verifyData({plan, accountName, connectionString}) {
+  const container=targetContainer(accountName,connectionString);
+  const expected=new Map(plan.files.map(file=>[file.blob,file]));
+  const extra=[], changed=[];
+  let identical=0;
+  for await (const {name} of container.listBlobsFlat()) {
+    const file=expected.get(name);
+    if (!file) {extra.push(name); continue;}
+    expected.delete(name);
+    const bytes=await container.getBlockBlobClient(name).downloadToBuffer();
+    if (bytes.length!==file.size || checksum(bytes)!==file.hash) changed.push(name);
+    else identical++;
+  }
+  return {identical, missing:[...expected.keys()], extra, changed};
+}
+
+async function importData({plan, accountName, connectionString}) {
+  if (plan.missing.length) throw new Error("Importen avbröts. Källdata refererar till filer som saknas.");
+  const container = targetContainer(accountName,connectionString);
   await container.createIfNotExists();
 
   const planned = new Map(plan.files.map(file => [file.blob,file]));
@@ -212,10 +252,29 @@ async function importData({plan, accountName, connectionString}) {
 }
 
 if (require.main === module) {
-  const [mode,accountName] = process.argv.slice(2);
+  const args=process.argv.slice(2);
+  const devData=args[0]==="--dev-data";
+  if(devData)args.shift();
+  const [mode,accountName] = args;
   (async () => {
-    if (mode && mode !== "--apply") throw new Error("Kör utan argument för kontroll eller med --apply följt av det nya lagringskontots namn.");
-    const plan = await planImport(path.join(__dirname,"../server"));
+    if (mode && !["--apply","--verify"].includes(mode)) throw new Error("Använd --dev-data för lokala utvecklingsdata och --apply eller --verify följt av lagringskontots namn för Azure.");
+    const directory=path.join(__dirname,devData?"../.jsf-dev-data":"../server");
+    const manifest=await readSource(path.join(__dirname,"../manifest.json"),true);
+    const expected=manifest&&readJson(manifest,"manifest.json");
+    const devPackage=expected?.source==="development";
+    const plan = await planImport(directory,{devData,allowMissingMetadata:devPackage});
+    if (expected && JSON.stringify(expected)!==JSON.stringify(planManifest(plan,directory,{devData:devPackage}))) {
+      throw new Error("Filerna stämmer inte med paketets ursprungliga kontrollsummor.");
+    }
+    if (manifest || devData) {
+      const {auditResources}=require("./migration-resources");
+      const audit=await auditResources(plan,path.join(__dirname,"../public"));
+      const original=manifest&&await readSource(path.join(__dirname,"../resurskontroll.json"));
+      if (audit.blockers.length || (original&&JSON.stringify(audit)!==JSON.stringify(readJson(original,"resurskontroll.json")))) {
+        throw new Error("Paketets resursreferenser eller statiska filer avviker från resurskontrollen.");
+      }
+      console.log(`Resurser verifierade: ${audit.publicFiles.length} statiska filer och ${audit.apiReferences.length} API-referenser.`);
+    }
     console.log(JSON.stringify(plan.summary,null,2));
     if (plan.missing.length) {
       console.error("Filer som saknas:\n" + plan.missing.join("\n"));
@@ -225,6 +284,10 @@ if (require.main === module) {
     if (mode === "--apply") {
       await importData({plan,accountName,connectionString:process.env.JSF_NEW_AZURE_STORAGE_CONNECTION_STRING});
       console.log("Importen till det nya Azure-lagringskontot är klar.");
+    } else if (mode === "--verify") {
+      const result=await verifyData({plan,accountName,connectionString:process.env.JSF_NEW_AZURE_STORAGE_CONNECTION_STRING});
+      console.log(JSON.stringify(result,null,2));
+      if (result.missing.length || result.extra.length || result.changed.length) process.exitCode=1;
     } else console.log("Kontrollen är klar. Inga uppgifter har skickats.");
   })().catch(error => {
     console.error(error.code ? "Importen misslyckades (" + error.code + ")." : error.message);
@@ -232,4 +295,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {planImport, readPlannedFile, importData};
+module.exports = {planImport, planManifest, readPlannedFile, importData, verifyData};

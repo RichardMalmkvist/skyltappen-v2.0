@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {DECAL_3D_PROFILES,curlDecalPoint,curlDiamondPoint} from '../../data/decal3D';
 
 // Preserve the flame from the existing 0737 photo. Rebuild the flat paper and
@@ -48,7 +48,7 @@ export default function ThinDecal3D({image,articleNumber='0737',onUnavailable}){
   const reset=()=>{if(!controls)return;controls.target.set(0,0,0);camera.position.set(profile?.08:.20,.025,1).normalize().multiplyScalar(distance());controls.update();schedule();};resetRef.current=reset;
   const start=async()=>{try{
    renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);renderer.domElement.style.visibility='hidden';renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','3D-dekal. Dra för att rotera, nyp för att zooma. Home återställer vyn.');container.append(renderer.domElement);
-   controls=new OrbitControls(camera,renderer.domElement);controls.enablePan=false;controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.18;controls.maxDistance=1.2;controls.addEventListener('change',schedule);
+   controls=createProductOrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.18;controls.maxDistance=1.2;controls.addEventListener('change',schedule);
    scene.add(new THREE.HemisphereLight(0xffffff,0xaaaaaa,1));const light=new THREE.DirectionalLight(0xffffff,1.5);light.position.set(-1,2,3);scene.add(light);
    const resize=()=>{const {width,height}=container.getBoundingClientRect();if(!width||!height)return;renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();if(face)reset();};observer=new ResizeObserver(resize);observer.observe(container);resize();
    texture=await decalTexture(image,articleNumber);if(disposed){texture.dispose();return;}

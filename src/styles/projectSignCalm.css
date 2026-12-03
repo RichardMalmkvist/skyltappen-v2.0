@@ -15,6 +15,10 @@
 .jsf-calm-sign-editor .jsf-sign-fields button[aria-pressed="true"] {background:#f0f0f0!important;border-color:#aaa39a!important}
 .jsf-calm-sign-editor .jsf-sign-fields button[aria-pressed] > span {background:#ededed!important;color:#77716a!important}
 .jsf-calm-sign-editor .jsf-sign-fields button[aria-pressed="true"] > span {background:#77716a!important;color:#fff!important}
+.jsf-calm-sign-editor .jsf-studio-door-fields {display:grid;gap:10px;min-width:0}
+.jsf-calm-sign-editor .jsf-studio-door-row {display:grid;grid-template-columns:minmax(100px,38%) minmax(0,1fr);gap:16px;align-items:center;color:#666}
+.jsf-calm-sign-editor .jsf-studio-side-choice {display:flex;gap:6px}
+.jsf-calm-sign-editor .jsf-studio-side-choice button {flex:1;min-height:34px;padding:5px 8px;border:1px solid #dcd8d2}
 .jsf-calm-sign-editor :is(.jsf-sign-config-top>button,.jsf-sign-modal-header>button,.jsf-sign-modal-footer>button) {border-radius:3px!important;font:400 12px/1.5 Arial,sans-serif!important;box-shadow:none!important}
 .jsf-calm-sign-editor .jsf-sign-modal-header,.jsf-calm-sign-editor .jsf-sign-modal-footer {border-color:#e9e6e1}
 @media(max-width:750px) {

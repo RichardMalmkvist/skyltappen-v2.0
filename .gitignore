@@ -13,6 +13,7 @@
 /release
 /jsf-flow.zip
 /.homepage-images-backup-*/
+/.jsf-dev-data/
 /src/src/
 
 # misc

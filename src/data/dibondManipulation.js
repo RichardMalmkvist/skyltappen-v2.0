@@ -1,5 +1,5 @@
 import {DIBOND_TEXT_MARGIN_MM,dibondLayout,withDibondAbsolutePositions,DIBOND_MARGIN_MM,DIBOND_FRAME_MM} from './dibondHelpers';
-import {dibondSeparators,setDibondSeparatorOffset} from './dibondSeparators';
+import {DIBOND_SEPARATOR_MM,DIBOND_SEPARATOR_CENTER_MARGIN_MM,dibondSeparators,setDibondSeparatorOffset} from './dibondSeparators';
 import {A4_WIDTH_MM,A4_HEIGHT_MM} from './acrylicPocket';
 import {artworkBounds,placeArtwork} from './signArtwork';
 const clamp=(v,min,max)=>min>max?(min+max)/2:Math.max(min,Math.min(max,v));
@@ -10,7 +10,7 @@ export function dibondItemBounds(sign,kind,index,layout) {
  if(kind==='separator'){
   const separator=dibondSeparators(sign).find(line=>line.index===index);if(!separator)return null;
   const edge=Math.max(DIBOND_MARGIN_MM,Number(sign.widthMm)*.08);
-  return {x:edge,y:Number(sign.heightMm)/2+Number(separator.offsetYMm||0)-.5,width:Number(sign.widthMm)-2*edge,height:1};
+  return {x:edge,y:Number(sign.heightMm)/2+Number(separator.offsetYMm||0)-DIBOND_SEPARATOR_MM/2,width:Number(sign.widthMm)-2*edge,height:DIBOND_SEPARATOR_MM};
  }
  if(kind==='symbol'){
   const s=sign.symbols?.[index];return s?{x:Number(s.xMm)||0,y:Number(s.yMm)||0,width:Number(s.sizeMm)*(Number(s.aspectRatio)||1),height:Number(s.sizeMm)}:null;
@@ -24,7 +24,7 @@ export function moveDibondItem(sign,kind,index,dx,dy) {
  const bounds=dibondItemBounds(sign,kind,index);if(!bounds)return sign;
  if(kind==='artwork')return placeArtwork(sign,{xMm:bounds.x+dx,yMm:bounds.y+dy});
  if(kind==='separator'){
-  const y=clamp(bounds.y+.5+dy,DIBOND_MARGIN_MM+.5,Number(sign.heightMm)-DIBOND_MARGIN_MM-.5);
+  const y=clamp(bounds.y+bounds.height/2+dy,DIBOND_SEPARATOR_CENTER_MARGIN_MM,Number(sign.heightMm)-DIBOND_SEPARATOR_CENTER_MARGIN_MM);
   return setDibondSeparatorOffset(sign,index,round(y-Number(sign.heightMm)/2));
  }
  if(kind==='pocket')return {...sign,acrylicPocket:{...sign.acrylicPocket,xMm:round(clamp(bounds.x+dx,4,Number(sign.widthMm)-4-A4_WIDTH_MM)),yMm:round(clamp(bounds.y+dy,4,Number(sign.heightMm)-4-A4_HEIGHT_MM))}};

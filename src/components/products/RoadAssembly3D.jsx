@@ -2,7 +2,7 @@ import {resizeRoadSignGeometry} from '../../data/roadSignGeometry';
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {roadSignModel} from '../../data/roadSignModels';
 import {hangingStackEntries} from '../../data/hangingStack';
 import {roadAssemblyLayout} from '../../data/roadSignAssembly';
@@ -26,7 +26,7 @@ export default function RoadAssembly3D({product,form,sourceRef,onUnavailable}){
   }
   try{
    renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);renderer.domElement.setAttribute('aria-label','3D-vy av skyltar på samma stolpe. Dra för att rotera.');host.current.append(renderer.domElement);
-   controls=new OrbitControls(camera,renderer.domElement);controls.enablePan=false;controls.enableDamping=true;controls.addEventListener('change',draw);scene.add(model);
+   controls=createProductOrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.addEventListener('change',draw);scene.add(model);
    scene.add(new THREE.HemisphereLight(0xffffff,0x899397,1.8));const light=new THREE.DirectionalLight(0xffffff,2.5);light.position.set(-2,3,5);scene.add(light);
    api.current={reset,update:async(currentProduct,currentForm)=>{
     const request=++version,layout=roadAssemblyLayout(hangingStackEntries(currentProduct,currentForm,getCatalogArticles()),currentForm.hangingStack?.gapMm??10,currentForm.roadAssemblyTopMm??100),next=new THREE.Group();

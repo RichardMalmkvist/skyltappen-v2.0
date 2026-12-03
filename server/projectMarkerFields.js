@@ -41,7 +41,7 @@ function createUpdateMarkerHandler({adminAccess,readProjects,writeProjects}){ret
     const marker = drawing?.markers?.find(m => m.id === req.params.markerId);
     if (!marker) return res.status(404).json({ message: "Markeringen hittades inte." });
     const fields=markerFields(req.body || {}, marker);
-    if((!fields.articleId&&!(marker.kind==='svg'&&marker.productionFile?.id))||(fields.unplaced!==true&&(!Number.isFinite(fields.x)||!Number.isFinite(fields.y)||!fields.page)))return res.status(400).json({message:"Välj artikel och placering."});
+    if((!fields.articleId&&!(marker.kind==='svg'&&(marker.productionFile?.id||marker.proofFile?.id)))||(fields.unplaced!==true&&(!Number.isFinite(fields.x)||!Number.isFinite(fields.y)||!fields.page)))return res.status(400).json({message:"Välj artikel och placering."});
     Object.assign(marker, fields, { updatedAt: new Date().toISOString() });
     project.updatedAt = new Date().toISOString();
     await writeProjects(projects);

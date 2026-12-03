@@ -27,11 +27,79 @@ test('standard article uses the existing configurator without fetching a drawing
  expect(fetch.mock.calls.some(([url])=>url.includes('/drawings/'))).toBe(false);
  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
+test('a fixed decal in a project keeps independent files for display and production',async()=>{
+ const decal={id:'decal',name:'Dekal',articleNumber:'0720',previewType:'image',image:'/decal.jpg',fields:{quantity:true}};
+ const artwork=(id,name,mime)=>({id,name,mime,widthMm:210,heightMm:300,preview:'/api/sign-artworks/'+id+'/preview'});
+ const visual=artwork('12345678-aaaa-bbbb-cccc-123456789abc','motiv.svg','image/svg+xml');
+ const production=artwork('12345678-aaaa-bbbb-cccc-123456789abd','skäroriginal.pdf','application/pdf');
+ const configuration={dibondSign:{widthMm:210,heightMm:300,cornerRadiusMm:0,cornerRadiusAuto:false,frameEnabled:false,lines:[],uploadedArtwork:visual},projectProductionArtwork:production};
+ render(<ProjectSignList {...props} catalog={{articles:[decal],categories:[]}} project={{...project,drawings:[],signs:[{...project.signs[0],articleId:decal.id,configuration}]}}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Anpassa'}));
+ const dialog=await screen.findByRole('dialog');
+ const fields=within(dialog);
+ expect(fields.getByRole('region',{name:'Produktionsoriginal'})).toHaveTextContent(production.name);
+ expect(fields.getByRole('region',{name:'Motiv för korrektur och 3D'})).toHaveTextContent(visual.name);
+ expect(dialog.querySelector('image[data-sign-artwork]')).toHaveAttribute('href',visual.preview);
+ fireEvent.click(fields.getByRole('button',{name:'Spara skylt i projektet'}));
+ await waitFor(()=>expect(props.onSaved).toHaveBeenCalled());
+ const [,request]=fetch.mock.calls.find(([,options])=>options?.method==='PATCH');
+ expect(JSON.parse(request.body).configuration).toMatchObject(configuration);
+});
+test('project door signs use the storefront switches and save the side text placement',async()=>{
+ const door={id:'door',articleNumber:'0602',name:'Rumsfunktionsskylt',price:870,previewType:'door_sign',
+  productType:'dorrskylt',fields:{doorHeading:true,doorNumber:true,doorSymbol:true}};
+ const doorCatalog={categories:[],articles:[door]};
+ const emptyProject={...project,signs:[],drawings:[]};
+ const view=render(<ProjectSignList {...props} project={emptyProject} catalog={doorCatalog}/>);
+ fireEvent.click(screen.getByRole('button',{name:'+ Lägg till artikel'}));
+ const dialog=within(await screen.findByRole('dialog'));
+ fireEvent.click(dialog.getByRole('button',{name:/0602 Rumsfunktionsskylt/}));
+ expect(dialog.getByRole('switch',{name:'Symbol'})).not.toBeChecked();
+ expect(dialog.getByRole('switch',{name:'Text bredvid siffran'})).not.toBeChecked();
+ expect(dialog.queryByLabelText('Sidotext:')).not.toBeInTheDocument();
+ fireEvent.change(dialog.getByLabelText('Text:'),{target:{value:'OMKLÄDNINGS-\nRUM\nDAMER'}});
+ fireEvent.click(dialog.getByRole('switch',{name:'Siffra'}));
+ fireEvent.change(dialog.getByLabelText('Siffra på skylten:'),{target:{value:'2'}});
+ fireEvent.click(dialog.getByRole('switch',{name:'Text bredvid siffran'}));
+ fireEvent.change(dialog.getByLabelText('Sidotext:'),{target:{value:'Sårvård'}});
+ fireEvent.change(dialog.getByLabelText('Textens placering:'),{target:{value:'left'}});
+ fireEvent.click(dialog.getByRole('button',{name:'Spara skylt i projektet'}));
+ await waitFor(()=>expect(props.onSaved).toHaveBeenCalledTimes(1));
+ const [,options]=fetch.mock.calls.find(([,options])=>options?.method==='POST');
+ const saved=JSON.parse(options.body);
+ expect(saved.configuration).toMatchObject({doorHeading:'OMKLÄDNINGS-',doorExtra:'RUM\nDAMER',
+  doorUseNumber:true,doorNumber:'2',doorSideText:'Sårvård',doorSideTextSide:'left'});
+ view.rerender(<ProjectSignList {...props} project={{...emptyProject,signs:[{...saved,id:'new',position:'S001',unplaced:true}]}} catalog={doorCatalog}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Anpassa'}));
+ const reopened=within(await screen.findByRole('dialog'));
+ expect(reopened.getByRole('switch',{name:'Text bredvid siffran'})).toBeChecked();
+ expect(reopened.getByLabelText('Sidotext:')).toHaveValue('Sårvård');
+ expect(reopened.getByLabelText('Textens placering:')).toHaveValue('left');
+});
 test('editing catalog content uses the same marker key and retains the quantity',async()=>{
  render(<ProjectSignList {...props}/>);fireEvent.click(screen.getAllByRole('button',{name:'Anpassa'})[0]);
  const dialog=await screen.findByRole('dialog');expect(within(dialog).getByLabelText('Antal')).toHaveValue(1);
  fireEvent.click(within(dialog).getByRole('button',{name:'Spara skylt i projektet'}));
  await waitFor(()=>expect(fetch).toHaveBeenCalled());expect(fetch.mock.calls[0][0]).toBe('/api/projects/p/signs/drawing%3Ad%3Am');expect(JSON.parse(fetch.mock.calls[0][1].body).configuration.customText).toBe('Entré');
+});
+test('project saves each half of a hanging sign in its configuration',async()=>{
+ const hanging={id:'hanging',articleNumber:'0303',name:'Pendlad skylt',productType:'pendlad_skylt',
+  previewType:'hanging_sign',hangingSignSizeMm:1000,hangingSignHeightMm:93,hangingSignSides:1,fields:{customText:true}};
+ render(<ProjectSignList {...props} project={{...project,signs:[],drawings:[]}} catalog={{articles:[hanging],categories:[]}}/>);
+ fireEvent.click(screen.getByRole('button',{name:'+ Lägg till artikel'}));
+ const dialog=within(await screen.findByRole('dialog'));
+ fireEvent.click(dialog.getByRole('button',{name:/0303 Pendlad skylt/}));
+ fireEvent.click(dialog.getByRole('switch',{name:'Mittstreck'}));
+ const left=within(dialog.getByRole('group',{name:'Vänster halva'})),right=within(dialog.getByRole('group',{name:'Höger halva'}));
+ fireEvent.change(left.getByRole('textbox',{name:/^Text/}),{target:{value:'Hiss'}});
+ fireEvent.change(right.getByRole('textbox',{name:/^Text/}),{target:{value:'Entré'}});
+ expect(dialog.queryByRole('switch',{name:'Anpassa baksidan'})).not.toBeInTheDocument();
+ fireEvent.click(dialog.getByRole('button',{name:'Spara skylt i projektet'}));
+ await waitFor(()=>expect(props.onSaved).toHaveBeenCalledTimes(1));
+ const [,options]=fetch.mock.calls.find(([,options])=>options?.method==='POST');
+ expect(JSON.parse(options.body)).toMatchObject({text:'Hiss / Entré',configuration:{hangingSplit:{
+  left:{text:'Hiss',arrow:'left'},right:{text:'Entré',arrow:'right'}
+ }}});
 });
 test('project elevator selection saves the chosen complete article and the fixed number of copies',async()=>{
  const board={widthMm:420,heightMm:485,liftLetter:'G',floors:[{heading:'Plan 4',text:'Entré'}]};
@@ -63,6 +131,8 @@ test('project OT selection saves the board identity and editable quantity',async
  fireEvent.click(screen.getByRole('button',{name:'+ Lägg till artikel'}));
  const dialog=await screen.findByRole('dialog');
  fireEvent.click(within(dialog).getByRole('button',{name:/0810/}));
+ expect(within(dialog).getByRole('region',{name:'Produktionsoriginal'})).toBeVisible();
+ expect(within(dialog).getByRole('region',{name:'Motiv för korrektur och 3D'})).toBeVisible();
  fireEvent.change(within(dialog).getByLabelText('Plats'),{target:{value:'Ryhov'}});
  fireEvent.change(within(dialog).getByLabelText(/Välj OT-tavla/),{target:{value:'entry'}});
  fireEvent.change(within(dialog).getByLabelText(/Antal/),{target:{value:'2'}});
@@ -83,6 +153,19 @@ test('SVG import uploads server-side original and metadata without registering a
  fireEvent.click(within(dialog).getByRole('button',{name:'Spara skylt'}));
  await waitFor(()=>expect(props.onSaved).toHaveBeenCalled());
  const [url,options]=fetch.mock.calls[0],body=JSON.parse(options.body);expect(url).toBe('/api/projects/p/signs');expect(body).toMatchObject({kind:'svg',name:'Egen dekal',material:'Vinyl',quantity:'2',original:{name:'dekal.svg'}});expect(body.original.dataUrl).toMatch(/^data:image\/svg\+xml;base64,/);expect(body.widthMm).toBeUndefined();
+});
+test('a standalone sign can be imported with just its proof image',async()=>{
+ render(<ProjectSignList {...props}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Importera skylt'}));
+ const dialog=within(screen.getByRole('dialog',{name:'Importera skylt'}));
+ fireEvent.change(dialog.getByLabelText('Benämning'),{target:{value:'Egen dekal'}});
+ fireEvent.change(dialog.getByLabelText(/Korrekturbild – PNG/),{target:{files:[new File(['<svg/>'],'motiv.svg',{type:'image/svg+xml'})]}});
+ expect(dialog.getByLabelText(/Produktionsfil – SVG/)).not.toBeRequired();
+ fireEvent.click(dialog.getByRole('button',{name:'Spara skylt'}));
+ await waitFor(()=>expect(props.onSaved).toHaveBeenCalled());
+ const body=JSON.parse(fetch.mock.calls[0][1].body);
+ expect(body.proofOriginal.name).toBe('motiv.svg');
+ expect(body.original).toBeUndefined();
 });
 test('editing details saves through common endpoint; deletion identifies the existing marker',async()=>{
  render(<ProjectSignList {...props}/>);fireEvent.click(screen.getAllByRole('button',{name:'Uppgifter'})[0]);const dialog=screen.getByRole('dialog');

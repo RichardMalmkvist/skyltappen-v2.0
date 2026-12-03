@@ -3,11 +3,12 @@ import seedCatalog from './generated/catalog.seed.json';
 import { normalizeThreePartDoorArticles } from './doorSignDimensions';
 import { cleanDoorPhoto0608 } from './cleanDoorPhoto0608';
 import { normalizeDoorTextReference } from './doorTextReference';
-import { saveDoorSignSymbols } from './doorSignSymbols';
-import { saveHangingSignSymbols } from './hangingSignSymbols';
+import { getDoorSignSymbols, saveDoorSignSymbols } from './doorSignSymbols';
+import { getHangingSignSymbols, saveHangingSignSymbols } from './hangingSignSymbols';
 
 let catalogToken = "";
 let accessVersion = 0;
+let symbolWriteVersion = 0;
 let catalog = guestCatalog({
   ...seedCatalog,
   categories: Array.isArray(seedCatalog.categories) ? seedCatalog.categories : [],
@@ -69,6 +70,7 @@ export async function fetchCatalog(sessionToken) {
   // this module can be reloaded. Reconnect from the caller's current session.
   if (typeof sessionToken === 'string') setCatalogAccessToken(sessionToken);
   const requestVersion = accessVersion;
+  const requestSymbolVersion = symbolWriteVersion;
   const response = await fetch('/api/catalog', {
     headers: catalogToken ? { Authorization: `Bearer ${catalogToken}` } : {},
     cache: 'no-store',
@@ -76,8 +78,10 @@ export async function fetchCatalog(sessionToken) {
   if (!response.ok) throw new Error('Kunde inte hämta artikelregistret.');
   const data = await response.json();
   if (requestVersion !== accessVersion) return catalog;
-  saveHangingSignSymbols(data.signSymbols?.hanging);
-  saveDoorSignSymbols(data.signSymbols?.door);
+  if(requestSymbolVersion===symbolWriteVersion){
+    saveHangingSignSymbols(data.signSymbols?.hanging);
+    saveDoorSignSymbols(data.signSymbols?.door);
+  }
   return setCatalogSnapshot({ ...data, loadedFromServer: true });
 }
 
@@ -88,10 +92,29 @@ export async function saveSignSymbolLibrary(library, symbols, adminPassword) {
     body:JSON.stringify({symbols})
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message || 'Kunde inte spara symbolbiblioteket.');
+  if (!response.ok || !Array.isArray(data.symbols)) throw new Error(data.message || 'Kunde inte spara symbolbiblioteket.');
+  symbolWriteVersion += 1;
   if (library === 'door') saveDoorSignSymbols(data.symbols);
   else saveHangingSignSymbols(data.symbols);
   return data.symbols;
+}
+
+export async function fetchSignSymbolLibrary(library, adminPassword, signal) {
+  const response=await fetch('/api/catalog',{
+    headers:{...getCatalogAccessHeaders(),'x-admin-password':adminPassword||''},cache:'no-store',signal
+  });
+  const data=await response.json().catch(()=>({}));
+  if(signal?.aborted)throw new DOMException('Avbruten hämtning.','AbortError');
+  const symbols=data.signSymbols?.[library];
+  if(!response.ok||(symbols!==null&&!Array.isArray(symbols)))
+    throw new Error(data.message||'Kunde inte läsa symbolbiblioteket.');
+  const options={includeInactive:true};
+  if(library==='door'){
+    saveDoorSignSymbols(symbols);
+    return getDoorSignSymbols(options);
+  }
+  saveHangingSignSymbols(symbols);
+  return getHangingSignSymbols(options);
 }
 
 export async function saveCatalog(nextCatalog, adminPassword) {

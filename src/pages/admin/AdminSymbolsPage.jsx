@@ -1,11 +1,9 @@
 import {fetchDibondSymbols,saveDibondSymbols,dibondSymbolImage,dibondSymbolPreviewUrl} from "../../data/dibondSymbols";
 import {showFieldError} from "../../components/forms/InlineValidation";
-import { getDoorSignSymbols } from "../../data/doorSignSymbols";
-import { saveSignSymbolLibrary } from "../../data/catalogStore";
-import { useMemo, useRef, useState } from "react";
+import { fetchSignSymbolLibrary, saveSignSymbolLibrary } from "../../data/catalogStore";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AdminLayout } from "../../components/admin/AdminNavigation";
 import {
-  getHangingSignSymbols,
   getHangingSignSymbolKind,
   DEFAULT_HANGING_SIGN_SYMBOLS,
 } from "../../data/hangingSignSymbols";
@@ -28,13 +26,34 @@ export default function AdminSymbolsPage(props) {
   const [dirty,setDirty]=useState(false);
   const symbolGrid=useRef(null);
   const [uploading, setUploading] = useState(false);
-  const [symbols, setSymbols] = useState(() => getHangingSignSymbols({ includeInactive: true }));
+  const [symbols, setSymbols] = useState([]);
+  const [loaded,setLoaded]=useState(false);
+  const [loading,setLoading]=useState(true);
   const [name, setName] = useState("");
   const [kind, setKind] = useState("symbol");
   const [message, setMessage] = useState("");
   const fileRef = useRef(null);
 
   const activeCount = useMemo(() => symbols.filter((s) => s.active !== false).length, [symbols]);
+  const adminPassword=props.adminPassword;
+
+  useEffect(()=>{
+    const controller=new AbortController();
+    setLoading(true);
+    setLoaded(false);
+    setSymbols([]);
+    setMessage("");
+    const request=library==="dibond"?fetchDibondSymbols(adminPassword):fetchSignSymbolLibrary(library,adminPassword,controller.signal);
+    request.then(saved=>{
+      if(controller.signal.aborted)return;
+      setSymbols(saved);setLoaded(true);
+    }).catch(error=>{
+      if(!controller.signal.aborted)setMessage(error.message);
+    }).finally(()=>{
+      if(!controller.signal.aborted)setLoading(false);
+    });
+    return ()=>controller.abort();
+  },[library,adminPassword]);
 
   function persist(next) {
     setSymbols(next);
@@ -42,6 +61,7 @@ export default function AdminSymbolsPage(props) {
   }
 
   async function saveChanges(){
+    if(!loaded)return false;
     const invalid=[...(symbolGrid.current?.querySelectorAll('input[aria-label="Symbolnamn"]')||[])].find(input=>!input.value.trim());
     if(invalid){showFieldError(invalid,"Fyll i symbolnamn.");invalid.focus();return false;}
     setUploading(true);setMessage("");
@@ -55,19 +75,14 @@ export default function AdminSymbolsPage(props) {
     finally{setUploading(false);}
   }
   async function chooseLibrary(value){
-    if(uploading||value===library)return;
+    if(uploading||loading||value===library)return;
     if(dirty&&!await saveChanges())return;
-    if(value==="dibond"){
-      setUploading(true);setMessage("");
-      try{const saved=await fetchDibondSymbols(props.adminPassword);setSymbols(saved);setLibrary(value);}
-      catch(error){setMessage(error.message);return;}
-      finally{setUploading(false);}
-    }else{setLibrary(value);setSymbols(value==="door"?getDoorSignSymbols({includeInactive:true}):getHangingSignSymbols({includeInactive:true}));}
+    setLibrary(value);
     setName("");setMessage("");if(fileRef.current)fileRef.current.value="";
   }
   async function handleFiles(files) {
     const file = files?.[0];
-    if (!file) return;
+    if (!file||!loaded) return;
     setUploading(true);
     try {
     const picture=library==="dibond"?await dibondSymbolImage(file):{image:await fileToDataUrl(file)};
@@ -111,9 +126,9 @@ export default function AdminSymbolsPage(props) {
         </div>
 
         <div className="symbol-library-tabs" role="tablist" aria-label="Symbolbibliotek">
-          {[["hanging","Pendlade skyltar"],["door","Dörrskyltar"],["dibond","Dibondskyltar"]].map(([value,label])=><button key={value} type="button" role="tab" aria-selected={library===value} disabled={uploading} onClick={()=>chooseLibrary(value)}>{label}</button>)}
+          {[["hanging","Pendlade skyltar"],["door","Dörrskyltar"],["dibond","Dibondskyltar"]].map(([value,label])=><button key={value} type="button" role="tab" aria-selected={library===value} disabled={uploading||loading} onClick={()=>chooseLibrary(value)}>{label}</button>)}
         </div>
-        <div className="dibond-symbol-save"><button type="button" disabled={uploading||!dirty} onClick={saveChanges}>{uploading?"Vänta…":"Spara symboler"}</button>{dirty&&<span>Osparade ändringar</span>}</div>
+        <div className="dibond-symbol-save"><button type="button" disabled={uploading||!dirty||!loaded} onClick={saveChanges}>{uploading?"Vänta…":"Spara symboler"}</button>{dirty&&<span>Osparade ändringar</span>}{loading&&<span role="status">Hämtar symboler…</span>}</div>
         <section className="upload-panel">
           <div>
             <b>Lägg till symbol</b>
@@ -126,10 +141,10 @@ export default function AdminSymbolsPage(props) {
               onChange={(e) => setName(e.target.value)}
               aria-label="Namn på ny symbol" placeholder={library==="door"?"Namn, t.ex. Återvinning":"Namn, t.ex. Väntrum"}
             />
-            <button type="button" disabled={uploading} onClick={() => fileRef.current?.click()}>{uploading?"Läser bild...":"+ Välj bild"}</button>
+            <button type="button" disabled={uploading||!loaded} onClick={() => fileRef.current?.click()}>{uploading?"Läser bild...":"+ Välj bild"}</button>
             <input
               ref={fileRef}
-              disabled={uploading}
+              disabled={uploading||!loaded}
               hidden
               type="file"
               accept="image/png,image/jpeg,image/webp,image/svg+xml"
@@ -166,7 +181,7 @@ export default function AdminSymbolsPage(props) {
           ))}
         </section>
 
-        <button type="button" disabled={uploading} className="reset-link" onClick={resetLibrary}>{library==="dibond"?"Töm dibondskyltarnas symboler":library==="door"?"Töm dörrskyltarnas symboler":"Återställ standardbilder"}</button>
+        <button type="button" disabled={uploading||!loaded} className="reset-link" onClick={resetLibrary}>{library==="dibond"?"Töm dibondskyltarnas symboler":library==="door"?"Töm dörrskyltarnas symboler":"Återställ standardbilder"}</button>
       </main>
 
       <style>{`

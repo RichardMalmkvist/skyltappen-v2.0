@@ -2,6 +2,7 @@ import {isParking,parkingConfig,parkingLines,parkingFormat} from "./parkingSign"
 import {getDestinationCube} from "./destinationCube";
 import {vinylTextSettings} from './vinylText';
 import { getHangingBackForm } from "./hangingSignBackText";
+import {DIRECTIONS,SIDES} from './hangingSplit';
 import { getAreaGeometry, isStripedDecor, getStripeSettings } from "./areaPricing";
 import { getDoorSignSymbolById } from "./doorSignSymbols";
 import { supportsDoorNumber } from "./doorNumberHelpers";
@@ -134,6 +135,7 @@ function resolveSymbolName(value) {
 }
 
 function getHangingSelectionRows(item) {
+  if(item?.hangingSplit&&item.hangingSplit.front!==false)return [];
   const fields = Array.isArray(item?.extraFields) ? item.extraFields : [];
   const getField = (key, label) => {
     const field = fields.find((entry) => entry?.key === key || entry?.label === label);
@@ -165,14 +167,28 @@ function getHangingSelectionRows(item) {
 }
 
 function getHangingBackSelectionRows(item) {
+  if(item?.hangingSplit&&item.hangingSplit.back!==false)return [];
   if (!item.hangingSignDifferentBackText) return [];
-  const rows = getHangingSelectionRows(getHangingBackForm(item)).map(row=>({...row,label:`Baksida – ${row.label.toLowerCase()}`}));
+  const rows = getHangingSelectionRows({...getHangingBackForm(item),hangingSplit:null}).map(row=>({...row,label:`Baksida – ${row.label.toLowerCase()}`}));
   if (!item.backArrowPlacement || item.backArrowPlacement === "none") rows.unshift({label:"Baksida – pil",value:"Ingen pil"});
   if (!item.backHangingSignSymbols?.length && (!item.backHangingSignSymbol || item.backHangingSignSymbol === "none")) rows.push({label:"Baksida – symboler",value:"Inga symboler"});
   return rows;
 }
 
 function getHangingTextRows(item) {
+  const rows=[];
+  const splitFront=item?.hangingSplit&&item.hangingSplit.front!==false;
+  const regularBack=item.hangingSignDifferentBackText&&(!item.hangingSplit||item.hangingSplit.back===false);
+  if(item?.hangingSplit){
+    const faces=splitFront?[['Framsida',item.hangingSplit]]:[];
+    if(item.hangingSplit.back)faces.push(['Baksida',item.hangingSplit.back]);
+    for(const [face,settings] of faces)for(const side of SIDES){
+      const half=settings[side]||{};
+      const names=(half.hangingSignSymbols||[]).map(id=>(item.hangingSignSymbolAssets||[]).find(asset=>asset.id===id)?.name||getHangingSignSymbolById(id)?.name||id);
+      const value=[...(half.hangingSignWithoutText?[]:[half.text,half.line2]),...names,half.arrow&&half.arrow!=='none'?('Pil '+(DIRECTIONS[half.arrow]||'').toLowerCase()):''].filter(Boolean).join(' · ');
+      if(value)rows.push({label:face+' – '+(side==='left'?'vänster':'höger'),value});
+    }
+  }
   const fields = Array.isArray(item?.extraFields) ? item.extraFields : [];
   const textFields = fields.filter((field) =>
     ["customText", "customTextLine1", "customTextLine2"].includes(field?.key) ||
@@ -182,10 +198,10 @@ function getHangingTextRows(item) {
     .find((v) => typeof v === "string" && v.trim());
   const line2 = [item?.customTextLine2, ...textFields.filter((f) => f?.key === "customTextLine2" || /2$/.test(f?.label || "")).map((f) => f.value)]
     .find((v) => typeof v === "string" && v.trim());
-  const rows = [];
-  if (line1) rows.push({ label: item.hangingSignDifferentBackText ? "Framsida – textrad 1" : "Skylttext", value: line1.trim() });
-  if (line2) rows.push({ label: item.hangingSignDifferentBackText ? "Framsida – textrad 2" : "Textrad 2", value: line2.trim() });
-  if (item.hangingSignDifferentBackText) {
+  const labelFront=regularBack||Boolean(item.hangingSplit?.back);
+  if (!splitFront&&line1) rows.push({ label: labelFront ? "Framsida – textrad 1" : "Skylttext", value: line1.trim() });
+  if (!splitFront&&line2) rows.push({ label: labelFront ? "Framsida – textrad 2" : "Textrad 2", value: line2.trim() });
+  if (regularBack) {
     if (item.backTextLine1) rows.push({label:"Baksida – textrad 1",value:item.backTextLine1});
     if (item.backTextLine2) rows.push({label:"Baksida – textrad 2",value:item.backTextLine2});
   }
@@ -331,6 +347,7 @@ function getCartItemDisplayRowsBase(item) {
 function appendCustomerTextRows(rows, item) {
   const fields = [
     ["Skylttext", item?.doorHeading],
+    [item?.doorSideTextSide === "left" ? "Text till vänster" : "Text till höger", item?.doorSideText],
     ...String(item?.doorName || "").split(/\r?\n/).slice(0, 2).map((name, index) => [index ? "Namn på skylt – rad 2" : "Namn på skylt", name]),
     ["Titel på skylt", item?.doorTitle],
     ["Namn i mittdelen", item?.doorMiddleName],
@@ -382,7 +399,7 @@ function getCartItemDisplayRowsWithoutArea(item, compactElevator) {
     if (description) description.label = "Piktogram";
     else cleaned.push({label:"Piktogram",value:item.desc});
   }
-  appendCustomerTextRows(cleaned, item);
+  if(!item?.hangingSplit)appendCustomerTextRows(cleaned, item);
   for (const row of getHangingSelectionRows(item)) {
     if (!cleaned.some(existing => existing.label === row.label && String(existing.value) === String(row.value))) cleaned.push(row);
   }

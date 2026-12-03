@@ -4,7 +4,9 @@ import {normalizeBraLivForm} from './braLivNameBadges';
 import {resolveOutdoorArticle,outdoorFormat,outdoorOrderFields} from './outdoorBusinessSigns';
 import {decalArticleNumber} from './customDecalArticles';
 import {getSalesUnit} from "./salesUnits";
-import {hangingTargetFields,hangingTargetError} from './hangingTargetLayout';
+import {hangingTargetFields,hangingTargetError,hangingTextLine,isDoubleLineHangingSign,missingHangingTextRow} from './hangingTargetLayout';
+import {getHangingSplitFace,hangingSplitError,hangingSplitText} from './hangingSplit';
+import {hangingTextHeightMm} from './hangingTextSize';
 import {doorBrailleError} from "./tactileBraille";
 import {parkingConfig,parkingError} from "./parkingSign";
 import {vinylTextSettings,vinylTextError} from './vinylText';
@@ -186,7 +188,8 @@ function buildHangingSignExtraFields(selectedBadge, productForm) {
   });
 
   if(productForm.hangingSignWithoutText)extraFields.push({key:'hangingSignWithoutText',label:'Text',value:'Utan text'});
-  if(productForm.hangingTargetPosition==='left')extraFields.push({key:'hangingTargetPosition',label:'Målpunkternas placering',value:'Från textens vänsterkant'});
+  if(productForm.hangingTargetPosition==='left')extraFields.push({key:'hangingTargetPosition',label:'Målpunkternas placering',value:'Vänster sida'});
+  if(productForm.hangingSymbolPosition==='left')extraFields.push({key:'hangingSymbolPosition',label:'Symbolernas placering',value:'Vänster sida'});
   if(Number(productForm.hangingTargetRows)===2){
     const ids=Array.isArray(productForm.hangingSignSymbols)?productForm.hangingSignSymbols:[];
     for(const row of [1,2]){const names=ids.filter(id=>(Number(productForm.hangingTargetRowAssignments?.[id])===2?2:1)===row).map(id=>getHangingSignSymbolById(id)?.name||id);if(names.length)extraFields.push({key:`hangingTargetRow${row}`,label:`Målpunkter – rad ${row}`,value:names.join(', ')});}
@@ -226,15 +229,24 @@ const validators = {
 
     if (isHangingSignProduct(selectedBadge)) {
       const assets=getHangingSignSymbolAssets(productForm);
+      const backSplit=getHangingSplitFace(selectedBadge,productForm,true);
+      if(productForm.hangingSplit?.back&&backSplit){
+        const error=hangingSplitError(selectedBadge,productForm,assets,true);
+        if(error)return error;
+      }
+      if(getHangingSplitFace(selectedBadge,productForm)){
+        return hangingSplitError(selectedBadge,productForm,assets) ||
+          (productForm.hangingSplit.back===false&&hangingBackTextError(selectedBadge,{...productForm,hangingSignSymbolAssets:assets})) ||
+          validateQuantity(productForm);
+      }
       const targetError=hangingTargetError(selectedBadge,productForm,assets);
       if(targetError)return targetError;
-      const backError = hangingBackTextError(selectedBadge, {...productForm,hangingSignSymbolAssets:assets});
+      const backError = !backSplit&&hangingBackTextError(selectedBadge, {...productForm,hangingSignSymbolAssets:assets});
       if (backError) return backError;
-      const isDouble = selectedBadge?.hangingSignTextMode === "double" ||
-        String(selectedBadge?.articleNumber || "").trim() === "0305";
+      const isDouble = isDoubleLineHangingSign(selectedBadge,productForm);
       if (isDouble&&!productForm.hangingSignWithoutText) {
-        if (!toTrimmedString(productForm.customTextLine1)) return "Du måste fylla i textrad 1.";
-        if (!toTrimmedString(productForm.customTextLine2)) return "Du måste fylla i textrad 2.";
+        const missing=missingHangingTextRow(selectedBadge,productForm,assets);
+        if(missing)return `Du måste fylla i textrad ${missing}.`;
       } else if(!productForm.hangingSignWithoutText) {
         const activeTextKeys = ["customText", "customTextLine1"]
           .filter((key) => hasBadgeField(selectedBadge, key));
@@ -408,11 +420,13 @@ const cartItemBuilders = {
         previewType: selectedBadge?.previewType || "door_sign",
         customText: toTrimmedString(productForm.customText || productForm.customTextLine1),
         customTextLine1: toTrimmedString(productForm.customTextLine1),
-        customTextLine2: toTrimmedString(productForm.customTextLine2),
+        customTextLine2: toSafeString(productForm.customTextLine2).trimEnd(),
         doorHeading: toTrimmedString(productForm.doorHeading),
         doorName: toTrimmedString(productForm.doorName),
         doorTitle: toTrimmedString(productForm.doorTitle),
-        doorExtra: toTrimmedString(productForm.doorExtra),
+        doorExtra: toSafeString(productForm.doorExtra).trimEnd(),
+        doorSideText: toTrimmedString(productForm.doorSideText),
+        doorSideTextSide: productForm.doorSideTextSide === "left" ? "left" : "right",
         doorMiddleName: toTrimmedString(productForm.doorMiddleName),
         doorMiddleTitle: toTrimmedString(productForm.doorMiddleTitle),
       ...getDoorNumberFields(selectedBadge, productForm),
@@ -435,6 +449,7 @@ const cartItemBuilders = {
     }
 
     if (isHangingSignProduct(selectedBadge)) {
+      const split=getHangingSplitFace(selectedBadge,productForm);
       return {
         ...base,
         productType: selectedBadge?.productType || "",
@@ -443,10 +458,12 @@ const cartItemBuilders = {
           base.productTypeLabel ||
           "Produkt",
         previewType: selectedBadge?.previewType || "hanging_sign",
+        ...(hasBadgeField(selectedBadge,'hangingTextHeightMm')?{hangingTextHeightMm:hangingTextHeightMm(1500,productForm)}:{}),
+        ...(split||getHangingSplitFace(selectedBadge,productForm,true)?{hangingSplit:productForm.hangingSplit}:{}),
         ...hangingTargetFields(productForm),
-        customText: productForm.hangingSignWithoutText?'':toTrimmedString(productForm.customText || productForm.customTextLine1),
-        customTextLine1: productForm.hangingSignWithoutText?'':toTrimmedString(productForm.customTextLine1 || productForm.customText),
-        customTextLine2: productForm.hangingSignWithoutText?'':toTrimmedString(productForm.customTextLine2),
+        customText: split?hangingSplitText(split):productForm.hangingSignWithoutText?'':hangingTextLine(productForm.customText || productForm.customTextLine1),
+        customTextLine1: productForm.hangingSignWithoutText?'':hangingTextLine(productForm.customTextLine1 || productForm.customText),
+        customTextLine2: productForm.hangingSignWithoutText?'':hangingTextLine(productForm.customTextLine2),
         arrowPlacement: toSafeString(productForm.arrowPlacement || "none"),
         arrowDirection: toSafeString(productForm.arrowDirection),
         leftArrowDirection: toSafeString(productForm.leftArrowDirection || "none"),
@@ -489,16 +506,18 @@ const cartItemBuilders = {
       // Preserve customer-entered text even when the product type is a generic "skylt".
       customText: toTrimmedString(productForm.customText),
       customTextLine1: toTrimmedString(productForm.customTextLine1),
-      customTextLine2: toTrimmedString(productForm.customTextLine2),
+      customTextLine2: selectedBadge?.previewType === 'door_sign' ? toSafeString(productForm.customTextLine2).trimEnd() : toTrimmedString(productForm.customTextLine2),
       doorHeading: toTrimmedString(productForm.doorHeading),
       doorName: toTrimmedString(productForm.doorName),
       doorTitle: toTrimmedString(productForm.doorTitle),
-      doorExtra: toTrimmedString(productForm.doorExtra),
+      doorExtra: toSafeString(productForm.doorExtra).trimEnd(),
         doorMiddleName: toTrimmedString(productForm.doorMiddleName),
         doorMiddleTitle: toTrimmedString(productForm.doorMiddleTitle),
       ...getDoorNumberFields(selectedBadge, productForm),
       ...getDoorSymbolFields(selectedBadge, productForm),
       ...(selectedBadge?.previewType === "door_sign" ? {
+        doorSideText: toTrimmedString(productForm.doorSideText),
+        doorSideTextSide: productForm.doorSideTextSide === "left" ? "left" : "right",
         doorUseLine2: Boolean(productForm.doorUseLine2),
         doorUseName: Boolean(productForm.doorUseName),
         doorUseTitle: Boolean(productForm.doorUseTitle),

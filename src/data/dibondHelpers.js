@@ -10,7 +10,7 @@ import {DIBOND_TEXT_MARGIN_MM,layoutDibond,dibondCornerRadius,dibondCornerRadius
 export {DIBOND_TEXT_MARGIN_MM,dibondCornerRadius,dibondCornerRadiusError};
 export const DIBOND_FRAME_MM=4;
 export const DIBOND_MARGIN_MM=12;
-export const DIBOND_SEPARATOR_MM=1;
+export {DIBOND_SEPARATOR_MM} from "./dibondSeparators";
 const positive=(value,fallback)=>Number.isFinite(Number(value))&&Number(value)>0?Number(value):fallback;
 export function getDibondConfig(product={}){
   const c=product.dibondConfig||{};

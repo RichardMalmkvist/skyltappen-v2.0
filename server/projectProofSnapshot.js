@@ -1,5 +1,5 @@
 const {createSignArtworkStore}=require('./signArtwork');
-const {getSignArtwork}=require('../src/data/signArtwork');
+const {getSignArtwork,getProjectProductionArtwork}=require('../src/data/signArtwork');
 const {projectSigns}=require('./projectSigns');
 const {createArticleProductionStore}=require('./articleProduction');
 const {createProjectSignFileStore}=require('./projectSignFiles');
@@ -40,19 +40,32 @@ async function freezeCustomSigns(project,storage,articles=[]){
  const production=createArticleProductionStore(storage),files=createProjectSignFileStore(storage),assets=[];let total=0;const reserve=bytes=>{total+=bytes;if(total>60*1024*1024)problem('Originalen är större än 60 MB. Välj färre skyltar.');};
  for(const entry of projectSigns(project)){
   const sign=entry.drawingId?(project.drawings||[]).find(d=>d.id===entry.drawingId)?.markers?.find(s=>s.id===entry.id):(project.signs||[]).find(s=>s.id===entry.id);if(!sign)problem('Skylten hittades inte i korrekturet.');
-  const uploaded=getSignArtwork(sign.configuration);
-  if(uploaded){const store=createSignArtworkStore(storage);await store.validate(sign.configuration);const asset=await store.original(uploaded.id),bytes=asset.bytes||Buffer.from(asset.svg);reserve(bytes.length);assets.push({signKey:entry.key,production:{...uploaded,data:bytes.toString('base64')}});continue;}
+  const visual=getSignArtwork(sign.configuration),separateProduction=getProjectProductionArtwork(sign.configuration),uploaded=separateProduction||visual;
+  if(uploaded){
+   const store=createSignArtworkStore(storage);
+   await store.validate(sign.configuration);
+   const asset=await store.original(uploaded.id),bytes=asset.bytes||Buffer.from(asset.svg);
+   reserve(bytes.length);
+   const saved={signKey:entry.key,production:{...uploaded,data:bytes.toString('base64')}};
+   if(separateProduction&&visual){
+    const {preview}=await store.read(visual.id);
+    const [header,data]=preview.split(',');
+    reserve(Buffer.from(data,'base64').length);
+    saved.proof={...visual,mime:header.slice(5,header.indexOf(';')),data};
+   }
+   assets.push(saved);continue;
+  }
   if(sign.kind!=='svg'){const file=articles.find(article=>String(article.id)===String(sign.articleId))?.productionFile;if(file){const asset=await production.read(file.id);reserve(Buffer.byteLength(asset.svg));assets.push({signKey:entry.key,production:{...file,data:Buffer.from(asset.svg).toString('base64')}});}continue;}
   let original,proof;
   try{
    if(sign.productionFile?.mime==='application/pdf')original=await files.read(sign.productionFile.id);
-   else{const asset=await production.read(sign.productionFile?.id);original={...asset,bytes:Buffer.from(asset.svg)};}
-   proof=sign.proofFile?await files.read(sign.proofFile.id):original.mime==='image/svg+xml'?original:null;
+   else if(sign.productionFile?.id){const asset=await production.read(sign.productionFile.id);original={...asset,bytes:Buffer.from(asset.svg)};}
+   proof=sign.proofFile?await files.read(sign.proofFile.id):original?.mime==='image/svg+xml'?original:null;
   }catch{problem(`Originalet till ${sign.position} kunde inte läsas. Ladda upp filen igen.`);}
   if(!proof)problem(`Ladda upp en korrekturbild för ${sign.position} innan du skapar korrekturet.`);
-  reserve(original.bytes.length+proof.bytes.length);
+  reserve((original?.bytes.length||0)+proof.bytes.length);
   sign.proofImage=`data:${proof.mime};base64,${proof.bytes.toString('base64')}`;
-  assets.push({signKey:entry.key,production:{...sign.productionFile,data:original.bytes.toString('base64')},proof:{...(sign.proofFile||sign.productionFile),data:proof.bytes.toString('base64')}});
+  assets.push({signKey:entry.key,...(original?{production:{...sign.productionFile,data:original.bytes.toString('base64')}}:{}),proof:{...(sign.proofFile||sign.productionFile),data:proof.bytes.toString('base64')}});
  }
  return assets;
 }

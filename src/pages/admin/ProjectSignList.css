@@ -57,4 +57,5 @@
 .project-original-tab-panel[hidden]{display:none}
 .project-original-downloads{display:flex;flex-wrap:wrap;gap:8px}
 .project-original-downloads a{font-size:12px;text-decoration:none}
+.project-sign-file-option{display:grid;gap:5px}
 @media(max-width:800px){.project-original-layout{grid-template-columns:minmax(0,1fr);gap:22px}.project-original-large{position:static;min-height:260px;height:48vh;height:48dvh;max-height:520px}}

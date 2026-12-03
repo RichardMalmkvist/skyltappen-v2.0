@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {flagPhotoPoint} from '../../data/flagSign3D';
 
@@ -39,7 +39,7 @@ export default function FlagSign3D({image,articleNumber,onUnavailable}){
   const reset=()=>{if(!controls)return;const damping=controls.enableDamping;controls.enableDamping=false;controls.update();controls.target.set(0,0,0);camera.position.set(-.25,.08,1).normalize().multiplyScalar(distance());controls.update();controls.enableDamping=damping;schedule();};resetRef.current=reset;
   const start=async()=>{try{
    renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);renderer.domElement.style.visibility='hidden';renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','3D-flaggskylt med tryck på båda sidor. Dra för att rotera, nyp för att zooma. Home återställer vyn.');container.append(renderer.domElement);
-   controls=new OrbitControls(camera,renderer.domElement);controls.enablePan=false;controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.18;controls.maxDistance=1.2;controls.addEventListener('change',schedule);
+   controls=createProductOrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.18;controls.maxDistance=1.2;controls.addEventListener('change',schedule);
    scene.add(new THREE.AmbientLight(0xffffff,2.3));const light=new THREE.DirectionalLight(0xffffff,.16);light.position.set(-1,2,3);scene.add(light);
    const resize=()=>{const {width,height}=container.getBoundingClientRect();if(!width||!height)return;renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();if(face)reset();};observer=new ResizeObserver(resize);observer.observe(container);resize();
    texture=await flagTexture(image,articleNumber);if(disposed){texture.dispose();return;}

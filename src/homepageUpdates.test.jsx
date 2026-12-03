@@ -84,7 +84,7 @@ test('admin can upload one banner and choose motion and where it appears', async
   const file = new File(['banner'], 'Julledigt.png', {type:'image/png'});
   fireEvent.change(await screen.findByLabelText('Bannerbild'), {target:{files:[file]}});
   expect(await screen.findByRole('img', {name:'Julledigt'})).toBeInTheDocument();
-  expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+  expect(screen.getAllByRole('checkbox')).toHaveLength(3);
   fireEvent.click(screen.getByLabelText('Rulla bilden'));
   fireEvent.click(screen.getByLabelText('Visa även på övriga sidor i beställningsportalen'));
   fireEvent.click(screen.getByRole('button', {name: 'Spara meddelande'}));
@@ -111,14 +111,24 @@ test('automatic image switching replaces the hero caption and its working button
   expect(onLoginClick).toHaveBeenCalledTimes(1);
 });
 
-test('admin can remove the published banner by saving without a picture', async () => {
-  global.fetch = jest.fn().mockResolvedValueOnce(response({...banner, imageLayout: 'center', scrolling: false})).mockImplementation(async (_url, request) => {
-    return response(JSON.parse(request.body));
-  });
+test('admin can hide a banner and select another saved image without uploading again', async () => {
+  const list=[{id:'jul',name:'Julledigt',enabled:true},{id:'sommar',name:'Sommar',enabled:false}];
+  const result=(notice,bannerId,banners=list)=>({ok:true,headers:{get:()=> 'application/json'},json:async()=>({notice,bannerId,banners})});
+  const other={...banner,enabled:false,imageAlt:'Sommar'};
+  global.fetch = jest.fn().mockResolvedValueOnce(result(banner,'jul'))
+    .mockImplementationOnce(async (_url,request)=>result(JSON.parse(request.body),'jul',list.map(b=>({...b,enabled:false}))))
+    .mockResolvedValueOnce(result(other,'sommar'))
+    .mockImplementationOnce(async (_url,request)=>result(JSON.parse(request.body),'sommar'));
   render(<HomepageNoticeEditor adminPassword="account:test"/>);
-  fireEvent.click(await screen.findByRole('button', {name:'Ta bort bannerbild'}));
-  expect(screen.queryByRole('img', {name:banner.imageAlt})).toBeNull();
+  fireEvent.click(await screen.findByRole('checkbox', {name:'Visa startsidemeddelandet'}));
+  expect(screen.getByRole('img', {name:banner.imageAlt})).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', {name: 'Spara meddelande'}));
   expect(await screen.findByText('Meddelandet har sparats.')).toBeVisible();
-  expect(JSON.parse(global.fetch.mock.calls[1][1].body)).toMatchObject({enabled:false, imageSrc:''});
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body)).toMatchObject({enabled:false, imageSrc:banner.imageSrc,bannerId:'jul'});
+  fireEvent.change(screen.getByLabelText('Sparade banners'), {target:{value:'sommar'}});
+  await screen.findByRole('img',{name:'Sommar'});
+  fireEvent.click(screen.getByRole('checkbox', {name:'Visa startsidemeddelandet'}));
+  fireEvent.click(screen.getByRole('button', {name:'Spara meddelande'}));
+  expect(await screen.findByText('Meddelandet har sparats.')).toBeVisible();
+  expect(JSON.parse(global.fetch.mock.calls[3][1].body)).toMatchObject({enabled:true,bannerId:'sommar'});
 });

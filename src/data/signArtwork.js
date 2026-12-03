@@ -1,4 +1,5 @@
 const getSignArtwork=item=>item?.dibondSign?.uploadedArtwork||item?.otBoard?.uploadedArtwork||item?.configuration?.dibondSign?.uploadedArtwork||item?.configuration?.otBoard?.uploadedArtwork||null;
+const getProjectProductionArtwork=item=>item?.configuration?.projectProductionArtwork||item?.projectProductionArtwork||null;
 const round=value=>Math.round(value*1000)/1000;
 function artworkBounds(sign){
  const art=sign?.uploadedArtwork;if(!art)return null;
@@ -21,4 +22,4 @@ function signArtworkError(artwork,width,height,placement){
  if(placement){const b=artworkBounds({widthMm:width,heightMm:height,uploadedArtwork:artwork,artworkPlacement:placement});if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<.1||b.height<.1||b.x<0||b.y<0||b.x+b.width>Number(width)+.01||b.y+b.height>Number(height)+.01)return 'Placera hela originalet inom skyltytan.';}
  return null;
 }
-module.exports={getSignArtwork,signArtworkError,artworkBounds,placeArtwork};
+module.exports={getSignArtwork,getProjectProductionArtwork,signArtworkError,artworkBounds,placeArtwork};

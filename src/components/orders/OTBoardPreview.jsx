@@ -10,7 +10,7 @@ export function newOTBoard(){
 const OTBoardPreview=forwardRef(function OTBoardPreview({board=newOTBoard(),label="OT-tavla",onChange},ref){
   const width=Number(board.widthMm)||420,height=Number(board.heightMm)||840;
   const artwork=artworkBounds(board);
-  if(board.uploadedArtwork)return <svg ref={ref} xmlns="http://www.w3.org/2000/svg" viewBox={'0 0 '+width+' '+height} role="img" aria-label={label} style={{display:'block',width:'100%',height:'auto'}}><rect x=".1" y=".1" width={width-.2} height={height-.2} fill="white" stroke="#aaa" strokeWidth=".65" vectorEffect="non-scaling-stroke"/><image href={board.uploadedArtwork.preview} x={artwork.x} y={artwork.y} width={artwork.width} height={artwork.height} preserveAspectRatio="none"/>{onChange&&<DibondInteraction sign={board} onChange={onChange}/>}</svg>;
+  if(board.uploadedArtwork)return <svg ref={ref} xmlns="http://www.w3.org/2000/svg" viewBox={'0 0 '+width+' '+height} role="img" aria-label={label} style={{display:'block',width:'100%',height:'auto'}}><rect data-ot-surface="true" x=".1" y=".1" width={width-.2} height={height-.2} fill="white" stroke="#aaa" strokeWidth=".65" vectorEffect="non-scaling-stroke"/><image data-sign-artwork={board.uploadedArtwork.mime} href={board.uploadedArtwork.preview} x={artwork.x} y={artwork.y} width={artwork.width} height={artwork.height} preserveAspectRatio="none"/>{onChange&&<DibondInteraction sign={board} onChange={onChange}/>}</svg>;
   const measure=(value,size,bold=false)=>{
     if(typeof document!=="undefined"){
       const context=OTBoardPreview.canvas||(OTBoardPreview.canvas=document.createElement("canvas").getContext("2d"));

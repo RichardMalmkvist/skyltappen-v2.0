@@ -5,8 +5,8 @@ const {installHangingCategoryFamily}=require('../src/data/hangingCategoryFamily'
 const {installAdditionalHangingArticles}=require('../src/data/additionalHangingArticles');
 const {installThreePanelDoorArticles}=require('./threePanelDoorArticles');
 const {buildProjectOrderCart}=require('./projectOrderItems');
-const {installProjectOrders}=require('./projectOrders');
-const {installProjectOrderFiles}=require('./projectOrderFiles');
+const {installProjectOrders,projectOrderProof}=require('./projectOrders');
+const {installProjectOrderFiles,withProjectProductionArtwork}=require('./projectOrderFiles');
 const {installBraLivNameBadges}=require('../src/data/braLivNameBadges');
 const {installDirectionArticles}=require('../src/data/directionSigns');
 const {buildOrderConfirmationEmail}=require('./orderConfirmationEmail');
@@ -59,7 +59,9 @@ function asyncRoute(handler) {
   return (req, res, next) => handler(req, res, next).catch(next);
 }
 
-app.get("/api/health", (_req, res) => res.json({ ok: true, service: "jsf-flow-api" }));
+app.get("/api/health", (_req, res) => res.set("Cache-Control","no-store").json({
+  ok:true, service:"jsf-flow-api", localStorage:useDevStorage
+}));
 
 const pdfAssets = path.dirname(require.resolve("pdfjs-dist/package.json"));
 const pdfVersion = require("pdfjs-dist/package.json").version;
@@ -106,10 +108,11 @@ async function readBlobJson(name, fallback) {
   }
 }
 
-async function writeBlobJson(name, value) {
+async function writeBlobJson(name, value, conditions) {
   const blob = await projectsBlob(name);
   await blob.uploadData(Buffer.from(JSON.stringify(value, null, 2)), {
-    blobHTTPHeaders: {blobContentType: "application/json"}
+    blobHTTPHeaders: {blobContentType: "application/json"},
+    ...(conditions && {conditions}),
   });
 }
 
@@ -155,19 +158,26 @@ async function writeOrders(orders) {
 const CATALOG_BLOB_NAME = "catalog-v2.json";
 const catalogSeed = require("./catalog.seed.json");
 
-async function ensureNameBadgeProducts(catalog) {
+function seedCatalogProducts(catalog) {
   const existing=installProfileArticles(installOutdoorOtArticle(installDirectionArticles(installOutdoorArticles(installAcrylicArticle(installCustomDecalArticles(installDibondArticles(installAluminiumArticles(installSalesUnits(installParkingProducts(catalog))))))))));
   const updated=installBraLivNameBadges(installNameBadge0207Thumbnail(installHangingWhiteThumbnail(installVinylText(installHangingTextAccessories(installDoorAccessories(installProfessionProducts(installNameBadge0201(existing))))))));
   const withPanels=installParkingPole(installRoadSupplementSizes(installYellowRoadSupplement(installRoadSupplement(installRoadSignArticles(installHangingCategoryFamily(installAdditionalHangingArticles(installThreePanelDoorArticles(updated))))))));
-  return withPanels===catalog ? catalog : await writeCatalog(withPanels);
+  return withPanels;
 }
 
 async function readCatalog() {
   const catalog = await readBlobJson(CATALOG_BLOB_NAME, null);
-  return ensureNameBadgeProducts(catalog ?? structuredClone(catalogSeed));
+  if (catalog !== null) return catalog;
+  // Only initialize an empty store. A concurrent import or first request wins.
+  try {
+    return await writeCatalog(seedCatalogProducts(structuredClone(catalogSeed)), {ifNoneMatch:"*"});
+  } catch (error) {
+    if (error.statusCode !== 412 && error.code !== "BlobAlreadyExists") throw error;
+    return readBlobJson(CATALOG_BLOB_NAME, null);
+  }
 }
 
-async function writeCatalog(catalog) {
+async function writeCatalog(catalog, conditions) {
   const normalized = {
     homepageImages: normalizeHomepageImages(catalog?.homepageImages),
     productUpdates: Array.isArray(catalog?.productUpdates) ? catalog.productUpdates : [],
@@ -176,7 +186,7 @@ async function writeCatalog(catalog) {
     categories: Array.isArray(catalog?.categories) ? catalog.categories : [],
     articles: Array.isArray(catalog?.articles) ? catalog.articles : [],
   };
-  await writeBlobJson(CATALOG_BLOB_NAME, normalized);
+  await writeBlobJson(CATALOG_BLOB_NAME, normalized, conditions);
   return normalized;
 }
 
@@ -247,11 +257,36 @@ async function accountSession(req) {
 async function adminAccess(req) {
   return (await accountSession(req))?.role === "admin";
 }
+const HOMEPAGE_NOTICE_BLOB = "homepage-notice-v1.json";
+async function updateHomepageNotice(change) {
+  const blob = await projectsBlob(HOMEPAGE_NOTICE_BLOB);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let current = null, conditions = {ifNoneMatch:"*"};
+    try {
+      const response = await blob.download();
+      const chunks = [];
+      for await (const chunk of response.readableStreamBody) chunks.push(chunk);
+      current = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      conditions = {ifMatch:response.etag};
+    } catch (error) {
+      if (error.code !== "BlobNotFound" && error.details?.errorCode !== "BlobNotFound") throw error;
+    }
+    const next = change(current);
+    if (!next) return null;
+    try {
+      await writeBlobJson(HOMEPAGE_NOTICE_BLOB,next,conditions);
+      return next;
+    } catch (error) {
+      if (![409,412].includes(error.statusCode) || attempt === 3) throw error;
+    }
+  }
+}
+
 installHomepageNotice(app, {
   asyncRoute,
   canEdit: adminAccess,
-  read: () => readBlobJson("homepage-notice-v1.json", null),
-  write: notice => writeBlobJson("homepage-notice-v1.json", notice),
+  read: () => readBlobJson(HOMEPAGE_NOTICE_BLOB, null),
+  update: updateHomepageNotice,
 });
 async function readAccess(req) {
   return canRead((await accountSession(req))?.role);
@@ -514,10 +549,12 @@ async function writeProjects(projects) {
 const {createProjectFolderStore,installProjectFolders}=require('./projectFolders');
 const projectFolders=installProjectFolders(app,{store:createProjectFolderStore({blobFor:projectsBlob,directory:__dirname}),readAccess,adminAccess,readProjects,writeProjects});
 const {createProofStore,installProjectProofApprovals}=require('./projectProofApprovals');
+const projectProofStore=createProofStore({blobFor:projectsBlob,directory:__dirname});
+const readProjectProofs=async()=>(await projectProofStore.readState()).proofs;
 projectProofApprovals=installProjectProofApprovals(app,{
-  reserveOrderNumber:reserveProjectOrderNumber,store:createProofStore({blobFor:projectsBlob,directory:__dirname}),accountSession,readUsers,readProjects,readCatalog:readProjectBoardCatalog,getDrawing:projectDrawingSnapshot,assetStorage:{blobFor:projectsBlob,directory:__dirname},
+  reserveOrderNumber:reserveProjectOrderNumber,store:projectProofStore,accountSession,readUsers,readProjects,readCatalog:readProjectBoardCatalog,getDrawing:projectDrawingSnapshot,assetStorage:{blobFor:projectsBlob,directory:__dirname},
   buildQuote:async(project,catalog)=>{
-    const cart=buildProjectOrderCart(project,catalog),details=getProjectDocumentDetails(project);
+    const cart=buildProjectOrderCart(project,catalog,{requireProduction:false}),details=getProjectDocumentDetails(project);
     return {orderNumber:`OFF-${project.number||project.id}`,createdAt:new Date().toISOString(),source:'project-quote',projectId:project.id,cart,
       orderTotal:Math.round(cart.reduce((sum,item)=>sum+item.lineTotal,0)*100)/100,currency:'SEK',orderer:getProjectOrderer(project),delivery:{company:project.customer||''},orderDetails:details,...details};
   }
@@ -709,13 +746,23 @@ app.delete("/api/projects/:id/drawings/:drawingId/markers/:markerId", asyncRoute
   } catch (e) { console.error(e); return res.status(500).json({ message: "Kunde inte ta bort markeringen." }); }
 }));
 
+async function readOrdersForProduction(){
+  const orders=await readOrders();
+  if(!orders.some(order=>order.source==='project'&&order.projectId))return orders;
+  const projects=new Map((await readProjects()).map(project=>[String(project.id),project]));
+  return orders.map(order=>withProjectProductionArtwork(order,projects.get(String(order.projectId))));
+}
+
 app.get("/api/orders", asyncRoute(async (req, res) => {
   const password = req.headers["x-admin-password"];
   if (!(await staffAccess(req))) {
     return res.status(401).json({ success: false, message: "Obehörig" });
   }
-  const orders = await readOrders();
-  return res.json({ success: true, orders });
+  const orders = await readOrdersForProduction();
+  const needsProofLookup=order=>order.source==='project'&&order.projectId&&!order.approvedProof;
+  if(!orders.some(needsProofLookup))return res.json({success:true,orders});
+  const proofs=await readProjectProofs();
+  return res.json({success:true,orders:orders.map(order=>needsProofLookup(order)?{...order,approvedProof:projectOrderProof(order,proofs)}:order)});
 }));
 
 let productionStatusQueue = Promise.resolve();
@@ -862,8 +909,8 @@ function normalizeOrderDetails(order = {}) {
 }
 
 // Shared project order flow includes drawing markers, standalone articles and Corel originals.
-const readProjectOrderAsset=installProjectOrderFiles(app,{readOrders,staffAccess,blobFor:projectsBlob,directory:__dirname});
-installProjectOrders(app,{readProjects,writeProjects,readOrders,writeOrders,readCatalog:readProjectBoardCatalog,staffAccess,adminAccess,accountSession,readUsers,purchaserAccountId,prepareOrderParts,addOrderStatusNotification,reserveProjectOrderNumber,getNextSubmissionNumber,getProjectDocumentDetails,getProjectOrderer,clearMissingProjectOrderLinks,readAsset:readProjectOrderAsset});
+const readProjectOrderAsset=installProjectOrderFiles(app,{readOrders:readOrdersForProduction,staffAccess,blobFor:projectsBlob,directory:__dirname});
+installProjectOrders(app,{readProjects,writeProjects,readOrders,writeOrders,readCatalog:readProjectBoardCatalog,staffAccess,adminAccess,accountSession,readUsers,purchaserAccountId,prepareOrderParts,addOrderStatusNotification,reserveProjectOrderNumber,getNextSubmissionNumber,getProjectDocumentDetails,getProjectOrderer,clearMissingProjectOrderLinks,readAsset:readProjectOrderAsset,readProofs:readProjectProofs});
 
 // Ändra produktionsplanering på en redan godkänd order, även manuella ordrar.
 app.put("/api/orders/:id/production-plan", serializeProductionUpdate(async (req, res) => {
@@ -1143,7 +1190,7 @@ const writeBadgeSettings = settings => writeBlobJson(BADGE_SETTINGS_BLOB, settin
 
 attachBadgeProduction(app,{readOrders,writeOrders,readCatalog,readSettings:readBadgeSettings,writeSettings:writeBadgeSettings,staffAccess:adminAccess,adminAccess,addOrderStatusNotification});
 
-installHangingSignPlotter(app,{readOrders,readCatalog,staffAccess,blobFor:projectsBlob,directory:__dirname});
+installHangingSignPlotter(app,{readOrders:readOrdersForProduction,readCatalog,staffAccess,blobFor:projectsBlob,directory:__dirname});
 installArticleProduction(app,{adminAccess,staffAccess,blobFor:projectsBlob,directory:__dirname});
 
 const buildPath = path.join(__dirname, "../build");
@@ -1167,7 +1214,15 @@ app.use((error, req, res, next) => {
 });
 
 async function createInitialAdmin() {
-  const existing = useDevStorage ? await require("./devBlobStorage").readDevAdmin() : null;
+  const blob = useDevStorage ? await projectsBlob("users.json") : null;
+  if (blob && await blob.exists()) return;
+  const existing=useDevStorage?await require("./devBlobStorage").readDevUsers():[];
+  if(existing.some(user=>user?.id&&user.role==="admin"&&user.status==="approved"&&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email||"")&&/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(user.passwordHash||""))){
+    await blob.uploadData(Buffer.from(JSON.stringify(existing)),{conditions:{ifNoneMatch:"*"}});
+    console.log("De befintliga lokala kontona kan användas.");
+    return;
+  }
   const email = useDevStorage ? "admin@jsf.test" : process.env.INITIAL_ADMIN_EMAIL?.trim().toLowerCase();
   const password = useDevStorage ? crypto.randomBytes(15).toString("base64url") : process.env.INITIAL_ADMIN_PASSWORD;
   if (!email && !password) return;
@@ -1176,16 +1231,13 @@ async function createInitialAdmin() {
   }
   const user = {id:crypto.randomUUID(),email,firstName:"Admin",lastName:"",role:"admin",status:"approved",
     passwordHash:hashPassword(password),createdAt:new Date().toISOString()};
-  const users = existing && existing.email !== email ? [existing, user] : [user];
-  const blob = await projectsBlob("users.json");
+  const users = [...existing,user];
   try {
-    await blob.uploadData(Buffer.from(JSON.stringify(users)), {
+    await (blob||await projectsBlob("users.json")).uploadData(Buffer.from(JSON.stringify(users)), {
       conditions:{ifNoneMatch:"*"},
       blobHTTPHeaders:{blobContentType:"application/json"}
     });
     if (useDevStorage) {
-      console.log("Lokalt testläge. Data sparas i minnet och försvinner när servern stoppas.");
-      if (users.length > 1) console.log("Det befintliga lokala adminkontot kan också användas.");
       console.log("Testadmin:", email);
       console.log("Testlösenord:", password);
     } else {
@@ -1198,8 +1250,12 @@ async function createInitialAdmin() {
 
 async function startServer() {
   if (useDevStorage) {
-    const {ordrar, projekt, korrekturversioner, ritningsobjekt} = await require("./devBlobStorage").seedDevData(storage);
-    console.log(`Inläst från arbetskopian: ${ordrar} ordrar, ${projekt} projekt, ${korrekturversioner} korrekturversioner och ${ritningsobjekt} ritningsobjekt.`);
+    const summary=await require("./devBlobStorage").seedDevData(storage);
+    if(summary){
+      const {ordrar, projekt, korrekturversioner, ritningsobjekt}=summary;
+      console.log(`Inläst från arbetskopian: ${ordrar} ordrar, ${projekt} projekt, ${korrekturversioner} korrekturversioner och ${ritningsobjekt} ritningsobjekt.`);
+    }
+    console.log("Lokalt utvecklingsläge. Data sparas i .jsf-dev-data och finns kvar efter omstart.");
   }
   await createInitialAdmin();
   const onListening = () => console.log(`Server kör på http://localhost:${PORT}`);

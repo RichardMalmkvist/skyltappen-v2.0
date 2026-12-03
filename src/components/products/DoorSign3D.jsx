@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createProductOrbitControls} from './createProductOrbitControls';
 import {whiteboardPaperCanvas} from './whiteboardPaperCanvas';
 import {doorPaperCanvas} from './doorPaperCanvas';
 import {slidingPaperCanvas} from './slidingPaperCanvas';
@@ -31,7 +31,7 @@ export default function DoorSign3D({articleNumber='0602',sourceRef,form,onEdit,s
     renderer=new THREE.WebGLRenderer({alpha:true,antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xffffff,0);
     const canvas=renderer.domElement;canvas.style.visibility='hidden';canvas.style.pointerEvents='none';canvas.tabIndex=0;canvas.setAttribute('aria-label',sliding?'3D-skylt. Dra luckan i sidled eller dra ramen för att rotera.':'3D-skylt. Dra för att rotera, nyp för att zooma. Piltangenter roterar och Home återställer.');container.append(canvas);
     scene.add(new THREE.HemisphereLight(0xffffff,0x777777,2.6));const light=new THREE.DirectionalLight(0xffffff,3);light.position.set(-1,2,3);scene.add(light);const rim=new THREE.DirectionalLight(0xffffff,1.5);rim.position.set(2,-1,-2);scene.add(rim);
-    controls=new OrbitControls(camera,canvas);controls.enablePan=false;controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.16;controls.maxDistance=.8;controls.addEventListener('change',schedule);
+    controls=createProductOrbitControls(camera,canvas);controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=.16;controls.maxDistance=.8;controls.addEventListener('change',schedule);
     const resize=()=>{const {width,height}=container.getBoundingClientRect();if(!width||!height)return;renderer.setSize(width,height,false);camera.aspect=width/height;camera.updateProjectionMatrix();if(model){camera.position.sub(controls.target).normalize().multiplyScalar(fittedDistance()).add(controls.target);controls.update();}schedule();};observer=new ResizeObserver(resize);observer.observe(container);resize();
     const response=await fetch((process.env.PUBLIC_URL||'')+'/models/'+(articleNumber==='0601'?'0602':articleNumber==='0603'?'0604':articleNumber)+'.glb',{signal:abort.signal});if(!response.ok)throw new Error('Modellen kunde inte hämtas.');
     const gltf=await new GLTFLoader().parseAsync(await response.arrayBuffer(),'');model=gltf.scene;if(disposed){disposeModel(model);return;}
@@ -49,7 +49,7 @@ export default function DoorSign3D({articleNumber='0602',sourceRef,form,onEdit,s
     const moveHatch=value=>{position.current=THREE.MathUtils.clamp(value,0,1);setSlide(position.current);slide.current?.(position.current);};
     // Capture hatch gestures before OrbitControls so dragging the hatch never rotates the sign.
     canvas.addEventListener('pointerdown',event=>{
-     down=[event.clientX,event.clientY];
+     down=event.button===0?[event.clientX,event.clientY]:null;
      const wb=overlays.find(s=>s.kind==='whiteboard');
      if(wb?.mesh.material.map&&event.button===0&&event.isPrimary!==false){const hit=rayFor(event).intersectObject(wb.mesh)[0];if(hit){drag={id:event.pointerId,whiteboard:wb,last:hit.uv.clone()};if(!hasInkRef.current){wb.mesh.material.map.image.getContext('2d').drawImage(wb.blank,0,0);hasInkRef.current=true;}wb.mesh.material.map.needsUpdate=true;schedule();controls.enabled=false;event.preventDefault();event.stopImmediatePropagation();canvas.setPointerCapture(event.pointerId);return;}}
      if(!hatchControl||event.button!==0||event.isPrimary===false)return;

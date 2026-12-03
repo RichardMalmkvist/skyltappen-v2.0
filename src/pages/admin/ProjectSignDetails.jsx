@@ -8,10 +8,9 @@ const fileMime=file=>({svg:'image/svg+xml',png:'image/png',jpg:'image/jpeg',jpeg
 
 export function Original({project,sign,headers,download=false,purpose='preview',showImage=true}) {
   const [url,setUrl]=useState(''),[error,setError]=useState('');
-  const missing=purpose==='preview'&&!sign.proofFile&&sign.productionFile?.mime==='application/pdf';
-  const file=purpose==='preview'?(sign.proofFile||sign.productionFile):sign.productionFile;
+  const file=purpose==='preview'?(sign.proofFile||(sign.productionFile?.mime!=='application/pdf'?sign.productionFile:null)):sign.productionFile;
   useEffect(()=>{
-    setUrl('');setError('');if(missing)return;
+    setUrl('');setError('');if(!file)return;
     const controller=new AbortController();let objectUrl;
     const route=purpose==='preview'?originalUrl(project,sign).replace(/original$/,'preview'):originalUrl(project,sign);
     fetch(route,{headers,signal:controller.signal}).then(async response=>{
@@ -20,12 +19,12 @@ export function Original({project,sign,headers,download=false,purpose='preview',
       objectUrl=URL.createObjectURL(blob);setUrl(objectUrl);
     }).catch(error=>{if(error.name!=='AbortError')setError(error.message);});
     return()=>{controller.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
-  },[project.id,sign.key,sign.id,sign.productionFile?.id,sign.proofFile?.id,headers['x-admin-password'],purpose,missing]); // eslint-disable-line react-hooks/exhaustive-deps
-  if(missing)return <span>Ingen korrekturbild</span>;
+  },[project.id,sign.key,sign.id,file?.id,headers['x-admin-password'],purpose]); // eslint-disable-line react-hooks/exhaustive-deps
+  if(!file)return <span>{purpose==='preview'?'Ingen korrekturbild':'Ingen produktionsfil'}</span>;
   return <>{error?<span role="alert">{error}</span>:url?(purpose==='preview'&&showImage&&<img src={url} alt={sign.name||'Korrekturbild'}/>):<span>Läser fil…</span>}{download&&url&&<a className="project-secondary" href={url} download={file?.name||'skyltoriginal.svg'}>{purpose==='preview'?'Hämta korrekturbild':'Hämta produktionsfil'}</a>}</>;
 }
 
-export default function SignDetails({project,sign,article,headers,readOnly,onClose,onSaved,placement}) {
+export default function SignDetails({project,sign,article,headers,readOnly,onClose,onSaved,onDuplicate,onDelete,placement}) {
   const custom=sign?.kind==='svg'||!sign;
   const [tab,setTab]=useState(sign?'details':'files'),tabsId=useId();
   const [form,setForm]=useState({name:sign?.name||article?.name||'',description:sign?.description||'',material:sign?.material||'',quantity:sign?.quantity||1,price:sign?.price??(custom?0:''),widthMm:sign?.widthMm||'',heightMm:sign?.heightMm||'',notes:sign?.notes||''});
@@ -41,7 +40,7 @@ export default function SignDetails({project,sign,article,headers,readOnly,onClo
       const body={...form};
       for(const key of ['widthMm','heightMm','price'])if(body[key]==='')delete body[key];
       if(!sign){body.kind='svg';if(placement)body.placement=placement;}
-      if(!sign&&!file)throw new Error('Välj en produktionsfil i SVG eller PDF.');
+      if(!sign&&!file&&!proofFile)throw new Error('Välj en korrekturbild eller en produktionsfil.');
       if(file){if(file.size>5*1024*1024)throw new Error('Produktionsfilen får vara högst 5 MB.');body.original={name:file.name,dataUrl:await fileData(file,fileMime(file)),cutColor:cut?cutColor:null};}
       if(proofFile){if(proofFile.size>5*1024*1024)throw new Error('Korrekturbilden får vara högst 5 MB.');body.proofOriginal={name:proofFile.name,dataUrl:await fileData(proofFile,fileMime(proofFile))};}
       if(removeProof&&!proofFile)body.removeProofFile=true;
@@ -63,8 +62,8 @@ export default function SignDetails({project,sign,article,headers,readOnly,onClo
         {sign?.kind==='svg'&&tab==='files'&&<div className="project-original-downloads"><Original project={project} sign={sign} headers={headers} download showImage={false}/><Original project={project} sign={sign} headers={headers} purpose="production" download/></div>}
         {custom&&<div className="project-sign-file-fields">
           <label>Korrekturbild – PNG, JPG eller SVG (max 5 MB)<input type="file" accept=".png,.jpg,.jpeg,.svg,image/png,image/jpeg,image/svg+xml" onChange={e=>{setProofFile(e.target.files?.[0]||null);setRemoveProof(false);setForm(old=>({...old,widthMm:'',heightMm:''}));}}/>{sign?.proofFile&&!removeProof&&<small>Sparad: {sign.proofFile.name}</small>}</label>
-          {sign?.proofFile&&<label className="project-cut-option"><input type="checkbox" checked={removeProof} onChange={e=>{setRemoveProof(e.target.checked);if(e.target.checked)setProofFile(null);}}/>Ta bort separat korrekturbild</label>}
-          <label>Produktionsfil – SVG eller PDF (max 5 MB)<input type="file" accept=".svg,.pdf,image/svg+xml,application/pdf" required={!sign} onChange={e=>setFile(e.target.files?.[0]||null)}/>{sign?.productionFile&&<small>Sparad: {sign.productionFile.name}</small>}</label>
+          {sign?.proofFile&&(sign.productionFile||file)&&<label className="project-cut-option"><input type="checkbox" checked={removeProof} onChange={e=>{setRemoveProof(e.target.checked);if(e.target.checked)setProofFile(null);}}/>Ta bort separat korrekturbild</label>}
+          <div className="project-sign-file-option"><label>Produktionsfil – SVG eller PDF (max 5 MB)<input type="file" accept=".svg,.pdf,image/svg+xml,application/pdf" aria-describedby={tabsId+'-production-hint'} onChange={e=>{const selected=e.target.files?.[0]||null;setFile(selected);if(!selected&&!sign?.productionFile)setRemoveProof(false);}}/></label><small id={tabsId+'-production-hint'}>{sign?.productionFile?`Sparad: ${sign.productionFile.name}`:'Kan läggas till innan ordern skapas.'}</small></div>
         </div>}
         {file&&fileMime(file)==='image/svg+xml'&&<div className="project-cut-option"><label><input type="checkbox" checked={cut} onChange={e=>setCut(e.target.checked)}/>Originalet har skärlinje</label>{cut&&<label>Skärlinjens färg<input type="color" value={cutColor} onChange={e=>setCutColor(e.target.value)}/></label>}</div>}
        </div>
@@ -78,7 +77,12 @@ export default function SignDetails({project,sign,article,headers,readOnly,onClo
        </div>
       </fieldset>
       </div></div>
-      <footer><button type="button" className="project-secondary" onClick={close} disabled={busy}>{readOnly?'Stäng':'Avbryt'}</button>{!readOnly&&<button type="submit" className="project-primary" disabled={busy}>{busy?'Sparar…':'Spara skylt'}</button>}</footer>
+      <footer>
+        {!readOnly&&sign?.kind==='svg'&&onDuplicate&&<button type="button" className="project-secondary" disabled={busy} onClick={()=>onDuplicate(sign)}>Duplicera skylt</button>}
+        {!readOnly&&sign?.kind==='svg'&&onDelete&&<button type="button" className="project-secondary jsf-delete-marker" disabled={busy} onClick={()=>onDelete(sign)}>Ta bort skylt</button>}
+        <button type="button" className="project-secondary" onClick={close} disabled={busy}>{readOnly?'Stäng':'Avbryt'}</button>
+        {!readOnly&&<button type="submit" className="project-primary" disabled={busy}>{busy?'Sparar…':'Spara skylt'}</button>}
+      </footer>
     </form>
   </section></div>;
 }

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const {createHash} = require('node:crypto');
 const {BlobServiceClient} = require('@azure/storage-blob');
-const {importData} = require('../scripts/import-local-data');
+const {importData, verifyData} = require('../scripts/import-local-data');
 
 test('local data migration resumes with identical files and preserves different data', async t => {
   const source = new Map([
@@ -40,7 +40,7 @@ test('local data migration resumes with identical files and preserves different 
   const plan = {
     missing: [],
     files: [...source].map(([name, bytes]) => ({
-      file: name, blob: name, hash: createHash('sha256').update(bytes).digest('hex'),
+      file: name, blob: name, hash: createHash('sha256').update(bytes).digest('hex'), size:bytes.length,
     })),
   };
   const input = {plan, accountName: 'newaccount', connectionString: 'mock'};
@@ -54,4 +54,11 @@ test('local data migration resumes with identical files and preserves different 
   await importData(input);
   assert.deepEqual(uploads, ['projects-v1.json']);
   assert.deepEqual(destination, source);
+  assert.deepEqual(await verifyData(input), {identical:2, missing:[], extra:[], changed:[]});
+  destination.delete('project-pdfs/project/plan.pdf');
+  destination.set('projects-v1.json', Buffer.from('[]'));
+  destination.set('unexpected.json', Buffer.from('{}'));
+  assert.deepEqual(await verifyData(input), {
+    identical:0, missing:['project-pdfs/project/plan.pdf'], extra:['unexpected.json'], changed:['projects-v1.json'],
+  });
 });

@@ -1,4 +1,7 @@
+const {normalizeDoorTextReference,DOOR_BASELINES}=require('./doorTextReference');
+
 function getDoorTextConfig(source={}) {
+  source=normalizeDoorTextReference(source);
   const config = {
     lines: 1,
     placeholder: "Skriv text här",
@@ -16,10 +19,10 @@ function getDoorTextConfig(source={}) {
     canvasHeight: 863,
     line1TextHeightMm: 15.5,
     line1LeftMm: 15.85,
-    line1BaselineMm: 27.5,
+    line1BaselineMm: DOOR_BASELINES.first,
     line2TextHeightMm: 15.5,
     line2LeftMm: 15.85,
-    line2BaselineMm: 47.5,
+    line2BaselineMm: DOOR_BASELINES.second,
     nameTextHeightMm: 10.1,
     nameLeftMm: 15.85,
     nameBaselineMm: 59.8,
@@ -57,8 +60,8 @@ function getDoorTextConfig(source={}) {
 }
 
 function getDoorSignPreviewValues(productForm = {}, config = {}) {
-  const rawLine1 = productForm?.customText || config?.placeholder || "Egen text";
-  const rawLine2 = productForm?.customTextLine2 || "";
+  const rawLine1 = productForm?.customText || productForm?.doorHeading || config?.placeholder || "Egen text";
+  const rawLine2 = (productForm?.doorUseLine2 && productForm?.doorExtra) || productForm?.customTextLine2 || "";
   const transform = (value) => config?.uppercase === false ? String(value || "") : String(value || "").toUpperCase();
   return {
     textLine1: transform(rawLine1),
