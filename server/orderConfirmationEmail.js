@@ -24,4 +24,4 @@ async function buildOrderConfirmationEmail(parts,{submissionNumber,productLines=
   ].filter(Boolean).join('\n\n');
   return {senderAddress:SENDER_ADDRESS,recipients:{to:[{address}]},content:{subject:`${test?'[PROV] ':''}${attachments.length?'Ordererkännande':'Beställning mottagen'} - ${ref}`,plainText:body},...(attachments.length?{attachments}:{})};
 }
-module.exports={buildOrderConfirmationEmail};
+module.exports={buildOrderConfirmationEmail,SENDER_ADDRESS};

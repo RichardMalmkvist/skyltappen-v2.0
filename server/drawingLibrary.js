@@ -4,6 +4,7 @@ const {makeElevatorPdf}=require('./elevatorPdf');
 const {cleanOTBoard,cleanOTUnitPrice} = require("./otBoards");
 const crypto = require("crypto");
 const {isDeepStrictEqual} = require("node:util");
+const {logServerError} = require('./serverLog');
 const text = (value, max = 120) => String(value || "").trim().slice(0, max);
 function cleanBoard(input = {}) {
   const widthMm = Number(input.widthMm), heightMm = Number(input.heightMm);
@@ -64,7 +65,7 @@ function installDrawingLibrary(app, { read, write, canAccess, canEdit, canPublis
     try {
       if (!(await canAccess(req))) return res.status(403).json({ message: "Du har inte behörighet till ritningsbiblioteket." });
       if (!["GET", "HEAD"].includes(req.method) && !(await canEdit(req))) return res.status(403).json({ message: "Endast Admin kan ändra ritningar och skyltar." });
-      await handler(req,res); } catch (error) { console.error("Ritningsbibliotek:",error.message); if (!res.headersSent) res.status(error.validation ? 400 : 500).json({ message: error.validation ? error.message : "Kunde inte läsa eller spara ritningsbiblioteket." }); }
+      await handler(req,res); } catch (error) { logServerError("Ritningsbibliotek:",error); if (!res.headersSent) res.status(error.validation ? 400 : 500).json({ message: error.validation ? error.message : "Kunde inte läsa eller spara ritningsbiblioteket." }); }
   };
   const invalid = message => { const error = new Error(message); error.validation = true; throw error; };
   const mutate = (fn, shouldWrite = () => true) => { const task = queue.then(async () => { const library = await read(); const result = await fn(library); if (shouldWrite(result)) await write(library); return result; }); queue = task.catch(() => {}); return task; };
@@ -238,7 +239,7 @@ function installDrawingLibrary(app, { read, write, canAccess, canEdit, canPublis
     res.setHeader("Content-Type",item.mime);res.setHeader("X-Content-Type-Options","nosniff");res.setHeader("Cache-Control","no-store");res.send(Buffer.from(item.dataUrl.split(",")[1],"base64"));
   }));
 
-  async function syncProjectBoardsOnProductionStart(previousOrder, order) {
+  async function syncProjectBoardsOnProductionStart(previousOrder, order, {validateOnly=false} = {}) {
     const beforeProduction = ["ny", "väntar_godkännande", "behöver_kompletteras", "godkänd"];
     if (order.source !== "project" || !order.projectId || !beforeProduction.includes(previousOrder.status)
       || !["påbörjad", "klar"].includes(order.status)) return;
@@ -255,7 +256,7 @@ function installDrawingLibrary(app, { read, write, canAccess, canEdit, canPublis
     });
     if (!boards.length) return;
 
-    await mutate(library => {
+    const updateBoards = library => {
       const updates = new Map();
       for (const entry of boards) {
         const item = library.items.find(item => item.id === entry.id && item.type === entry.type);
@@ -269,12 +270,15 @@ function installDrawingLibrary(app, { read, write, canAccess, canEdit, canPublis
         updates.set(item, board);
       }
 
+      if (validateOnly) return 0;
       const updatedAt = new Date().toISOString();
       for (const [item, board] of updates) {
         Object.assign(item, {board, updatedAt, productionOrderIds:[...(item.productionOrderIds || []), order.id]});
       }
       return updates.size;
-    }, count => count > 0);
+    };
+    if (validateOnly) updateBoards(await read());
+    else await mutate(updateBoards, count => count > 0);
   }
 
   return {syncProjectBoardsOnProductionStart};

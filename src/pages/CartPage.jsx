@@ -1,5 +1,6 @@
 import DatePicker from '../components/forms/DatePicker';
 import OrderPdfAttachments from "../components/orders/OrderPdfAttachments";
+import RjlEmailInput from '../components/orders/RjlEmailInput';
 import BadgeCheckoutDetails from "../components/products/BadgeCheckoutDetails";
 import {isBadgeItem,badgeAddressLines} from "../data/badgeProduction";
 import ProfessionBadgePreview from "../components/products/ProfessionBadgePreview";
@@ -417,7 +418,7 @@ export default function CartPage({
                 <div style={formFieldsGridStyle} className="jsf-cart-fields">
                   <div><label htmlFor="purchaserName" style={fieldLabelStyle}>Beställare</label><input id="purchaserName" type="text" autoComplete="name" value={orderer.purchaserName || ""} onChange={event => setOrderer(previous => ({ ...previous, purchaserName: event.target.value }))} style={inputStyle}/></div>
                   <div><label htmlFor="purchaserPhone" style={fieldLabelStyle}>Beställarens telefonnummer</label><input id="purchaserPhone" type="tel" autoComplete="tel" value={orderer.purchaserPhone || ""} onChange={event => setOrderer(previous => ({ ...previous, purchaserPhone: event.target.value }))} style={inputStyle}/></div>
-                  <div><label htmlFor="purchaserEmail" style={fieldLabelStyle}>Beställarens mejl</label><input {...fieldProps("purchaserEmail")} id="purchaserEmail" type="email" autoComplete="email" value={orderer.purchaserEmail || ""} onChange={event => setOrderer(previous => ({ ...previous, purchaserEmail: event.target.value }))} style={inputStyle}/>{fieldError("purchaserEmail")}</div>
+                  <div><label htmlFor="purchaserEmail" style={fieldLabelStyle}>Beställarens mejl</label><RjlEmailInput {...fieldProps("purchaserEmail")} id="purchaserEmail" value={orderer.purchaserEmail || ""} onChange={purchaserEmail => setOrderer(previous => ({ ...previous, purchaserEmail }))} style={inputStyle}/>{fieldError("purchaserEmail")}</div>
                 </div>
                 {cart.some(isBadgeItem) && setDelivery && <><div className="jsf-cart-form-subtitle">Leveransadress för brickor och yrkestitlar</div><div style={formFieldsGridStyle} className="jsf-cart-fields">{Object.entries({recipient:"Mottagare",company:"Verksamhet",department:"Avdelning",address:"Gatuadress",postalCode:"Postnummer",city:"Ort"}).map(([key,label])=><div key={key}><label htmlFor={"badge-delivery-"+key} style={fieldLabelStyle}>{label}</label><input id={"badge-delivery-"+key} value={delivery[key] || ""} onChange={e=>setDelivery(previous=>({...previous,[key]:e.target.value}))} style={inputStyle}/></div>)}</div></>}
                 <div className="jsf-cart-form-subtitle">Projekt och objekt</div>

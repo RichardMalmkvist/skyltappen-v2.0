@@ -1,4 +1,5 @@
 const fs=require('fs/promises'),path=require('path'),crypto=require('crypto');
+const {logServerError}=require('./serverLog');
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const folderId=value=>{
  if(value===null||value===undefined||value==='')return null;
@@ -62,7 +63,7 @@ function installProjectFolders(app,{store,readAccess,adminAccess,readProjects=as
   try{
    if(!await (editing?adminAccess:readAccess)(req))return res.status(403).json({message:'Du har inte behörighet att '+(editing?'ändra':'visa')+' projektmappar.'});
    await handler(req,res);
-  }catch(error){if(!error.status)console.error('Projektmappar:',error.message);res.status(error.status||500).json({message:error.status?error.message:'Kunde inte läsa eller spara projektmappar.'});}
+  }catch(error){if(!error.status)logServerError('Projektmappar:',error);res.status(error.status||500).json({message:error.status?error.message:'Kunde inte läsa eller spara projektmappar.'});}
  };
  app.get('/api/project-folders',wrap(false,async(_req,res)=>res.set('Cache-Control','no-store').json({folders:(await store.read()).folders})));
  app.post('/api/project-folders',wrap(true,async(req,res)=>{

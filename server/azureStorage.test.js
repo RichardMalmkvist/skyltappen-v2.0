@@ -4,9 +4,13 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const {createHash,scryptSync} = require("node:crypto");
+const {Readable} = require('node:stream');
+const {inspect} = require('node:util');
 const {spawnSync} = require("node:child_process");
 const express = require("express");
 const {BlobServiceClient} = require("@azure/storage-blob");
+const {EmailClient} = require("@azure/communication-email");
 
 test("startup requires an Azure storage connection", () => {
   const env = {...process.env};
@@ -92,14 +96,40 @@ test("account, catalog and symbols use blob storage without falling back to loca
   const before = localState();
   const password = "integration-only-123", email = "admin@example.test";
   const blobs = new Map();
+  const etagOf = data => data && createHash('sha256').update(data).digest('hex');
+  const sentEmails = [];
+  const loggedMessages = [];
+  for (const method of ['log','warn','error']) {
+    t.mock.method(console,method,(...args) => loggedMessages.push(args));
+  }
   let initialAdminWrite;
   let unavailable = false;
+  let orderMailError;
+  let orderReadBarrier;
+  let orderConflicts = 0;
+  function synchronizeTwoOrderReads() {
+    let remaining = 2;
+    let release;
+    const bothRead = new Promise(resolve => { release = resolve; });
+    orderReadBarrier = () => {
+      if (--remaining === 0) {
+        orderReadBarrier = null;
+        release();
+      }
+      return bothRead;
+    };
+  }
   t.mock.method(BlobServiceClient, "fromConnectionString", () => ({getContainerClient:() => ({
     createIfNotExists:async () => {},
     getBlockBlobClient(key) {
       return {
+        async download() {
+          const bytes = await this.downloadToBuffer();
+          if (key === 'orders.json' && orderReadBarrier) await orderReadBarrier();
+          return {etag:etagOf(bytes),readableStreamBody:Readable.from([bytes])};
+        },
         async downloadToBuffer() {
-          if (unavailable) throw Object.assign(new Error("Storage unavailable"),{code:"Unavailable"});
+          if (unavailable) throw Object.assign(new Error('Storage unavailable for kontakt@example.test'),{code:'Unavailable',statusCode:503});
           if (!blobs.has(key)) throw Object.assign(new Error("Blob not found"),{
             statusCode:404, details:{errorCode:"BlobNotFound"},
           });
@@ -107,12 +137,27 @@ test("account, catalog and symbols use blob storage without falling back to loca
         },
         async uploadData(bytes, options) {
           if (unavailable) throw Object.assign(new Error("Storage unavailable"),{code:"Unavailable"});
+          const conditions = options?.conditions;
+          if (key === 'orders.json') assert.ok(conditions?.ifMatch || conditions?.ifNoneMatch === '*');
+          if ((conditions?.ifNoneMatch === '*' && blobs.has(key)) || (conditions?.ifMatch && conditions.ifMatch !== etagOf(blobs.get(key)))) {
+            if (key === 'orders.json') orderConflicts++;
+            throw Object.assign(new Error('Condition not met'),{statusCode:412});
+          }
           if (key === "users.json" && !blobs.has(key)) initialAdminWrite = options;
           blobs.set(key,Buffer.from(bytes));
         }
       };
     }
   })}));
+  t.mock.method(EmailClient.prototype,"beginSend",async message => {
+    sentEmails.push(message);
+    if (orderMailError) {
+      const error = orderMailError;
+      orderMailError = null;
+      throw error;
+    }
+    return {pollUntilDone:async () => ({status:"Succeeded"})};
+  });
 
   let server;
   const listen = express.application.listen;
@@ -123,7 +168,7 @@ test("account, catalog and symbols use blob storage without falling back to loca
       return server;
     });
   });
-  const settings = {AZURE_STORAGE_CONNECTION_STRING:"mocked-storage",INITIAL_ADMIN_EMAIL:email,INITIAL_ADMIN_PASSWORD:password};
+  const settings = {AZURE_STORAGE_CONNECTION_STRING:"mocked-storage",ACS_CONNECTION_STRING:"endpoint=https://example.test/;accesskey=dGVzdA==",JSF_PUBLIC_ORIGIN:"https://portal.example.test",INITIAL_ADMIN_EMAIL:email,INITIAL_ADMIN_PASSWORD:password};
   const originalSettings = Object.keys(settings).map(key => [key,process.env[key]]);
   Object.assign(process.env, settings);
   t.after(async () => {
@@ -137,7 +182,28 @@ test("account, catalog and symbols use blob storage without falling back to loca
   await ready;
   assert.equal(initialAdminWrite.conditions.ifNoneMatch,"*");
   assert.ok(!blobs.get("users.json").toString().includes(password));
+  const [admin] = JSON.parse(blobs.get("users.json"));
+  const legacySalt = "0123456789abcdef0123456789abcdef";
+  admin.passwordHash = `${legacySalt}:${scryptSync(password,legacySalt,64).toString("hex")}`;
+  blobs.set("users.json",Buffer.from(JSON.stringify([admin])));
   const base = "http://127.0.0.1:" + server.address().port;
+  const allowedOrigin = 'https://portal.example.test';
+  const preflight = await fetch(`${base}/api/account/login`,{method:'OPTIONS',headers:{Origin:allowedOrigin,'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'}});
+  assert.equal(preflight.status,204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'),allowedOrigin);
+  assert.equal(preflight.headers.get('access-control-allow-headers'),'content-type');
+  for (const origin of ['https://portal.example.test.other.test','http://localhost:3000','null']) {
+    const health = await fetch(`${base}/api/health`,{headers:{Origin:origin}});
+    assert.equal(health.status,200);
+    assert.equal(health.headers.get('access-control-allow-origin'),null);
+  }
+  const health = await fetch(`${base}/api/health`);
+  assert.equal(health.headers.get('x-powered-by'),null);
+  assert.equal(health.headers.get('x-content-type-options'),'nosniff');
+  assert.equal(health.headers.get('x-frame-options'),'DENY');
+  assert.match(health.headers.get('strict-transport-security'),/max-age=/);
+  assert.match(health.headers.get('content-security-policy'),/script-src 'self' 'wasm-unsafe-eval'/);
+  assert.match(health.headers.get('content-security-policy'),/worker-src 'self' blob:/);
   const pdfVersion = require("pdfjs-dist/package.json").version;
   const font = await fetch(base + `/api/pdf-assets/${pdfVersion}/standard_fonts/FoxitFixed.pfb`);
   assert.equal(font.status, 200);
@@ -149,15 +215,59 @@ test("account, catalog and symbols use blob storage without falling back to loca
   const login = await request("/api/account/login","POST",{email,password});
   assert.equal(login.status,200);
   const {token} = await login.json();
-  const registration = await request("/api/account/register","POST",{
-    email:"buyer@example.test",password,firstName:"Test",lastName:"Buyer",organization:"Test"
-  });
-  assert.equal(registration.status,201);
-  assert.ok(JSON.parse(blobs.get("users.json")).some(user => user.email === "buyer@example.test"));
+  const application = {email:"buyer@example.test",password:'ignored-registration-password',firstName:"Test",lastName:"Buyer",organization:"Test"};
+  const registration = await request("/api/account/register","POST",application);
+  assert.equal(registration.status,202);
+  const registrationReply = await registration.json();
+  const registeredUsers = Buffer.from(blobs.get('users.json'));
+  for (const [route,body] of [
+    ['/api/account/register',application],
+    ['/api/account/register',{...application,email}],
+    ['/api/account/resend-verification',{email:application.email}],
+    ['/api/account/resend-verification',{email}],
+    ['/api/account/resend-verification',{email:'unknown@example.test'}],
+  ]) {
+    const response = await request(route,'POST',body);
+    assert.equal(response.status,registration.status);
+    assert.equal(response.headers.get('cache-control'),registration.headers.get('cache-control'));
+    assert.deepEqual(await response.json(),registrationReply);
+  }
+  assert.deepEqual(blobs.get('users.json'),registeredUsers);
+  assert.equal(sentEmails.length,1);
+  const tokenFromMail = message => {
+    assert.equal(message.recipients.to[0].address,application.email);
+    const link = new URL(message.content.plainText.match(/https:\/\/[^\s]+/)[0]);
+    assert.equal(link.origin,'https://portal.example.test');
+    return new URLSearchParams(link.hash.slice(1)).get('bekrafta-epost');
+  };
+  const oldVerificationToken = tokenFromMail(sentEmails[0]);
+  const getBuyer = () => JSON.parse(blobs.get('users.json')).find(user => user.email === application.email);
+  const buyer = getBuyer();
+  assert.equal(buyer.passwordHash,undefined);
+  assert.ok(!blobs.get('users.json').toString().includes(oldVerificationToken));
+  assert.equal((await request(`/api/admin/users/${buyer.id}`,'PATCH',{status:'approved'},token)).status,409);
+  const publicUsers = await (await request('/api/admin/users','GET',undefined,token)).json();
+  assert.equal(publicUsers.users.find(user => user.id === buyer.id).emailVerification,undefined);
+  assert.equal((await request('/api/account/resend-verification','POST',{email:application.email})).status,202);
+  assert.equal(sentEmails.length,1);
+  const savedUsers = JSON.parse(blobs.get('users.json'));
+  savedUsers.find(user => user.id === buyer.id).emailVerification.issuedAt -= 61000;
+  blobs.set('users.json',Buffer.from(JSON.stringify(savedUsers)));
+  assert.equal((await request('/api/account/resend-verification','POST',{email:application.email})).status,202);
+  assert.equal(sentEmails.length,2);
+  assert.equal((await request('/api/account/verify-email','POST',{token:oldVerificationToken,password})).status,400);
+  const verificationToken = tokenFromMail(sentEmails[1]);
+  const verification = {token:verificationToken,password};
+  const confirmations = await Promise.all([request('/api/account/verify-email','POST',verification),request('/api/account/verify-email','POST',verification)]);
+  assert.deepEqual(confirmations.map(response => response.status).sort(),[200,400]);
+  assert.ok(getBuyer().emailVerifiedAt);
+  assert.equal(getBuyer().emailVerification,undefined);
+  assert.equal((await request(`/api/admin/users/${buyer.id}`,'PATCH',{status:'approved'},token)).status,200);
   const symbols = [{id:"test",name:"Testsymbol",image:"/symbol-vantrum.svg",active:true}];
   assert.equal((await request("/api/admin/sign-symbols/hanging","PUT",{symbols},token)).status,200);
   const catalog = await request("/api/catalog","GET",undefined,token);
   assert.equal(catalog.status,200);
+  assert.deepEqual(catalog.headers.get('vary').toLowerCase().split(/,\s*/).sort(),['authorization','origin','x-admin-password']);
   assert.deepEqual((await catalog.json()).signSymbols.hanging,symbols);
   assert.ok(blobs.has("catalog-v2.json"));
   const importedCatalog = Buffer.from(JSON.stringify({version:2,categories:[],articles:[],productUpdates:[]}));
@@ -167,9 +277,112 @@ test("account, catalog and symbols use blob storage without falling back to loca
   assert.deepEqual((await persistedCatalog.json()).articles,[]);
   assert.deepEqual(blobs.get("catalog-v2.json"),importedCatalog);
 
+  const checkoutCatalog = {version:2,categories:[],articles:[{id:"catalog-test",articleNumber:"9999",name:"Testskylt",productType:"dorrskylt",unitPrice:340}]};
+  blobs.set("catalog-v2.json",Buffer.from(JSON.stringify(checkoutCatalog)));
+  orderMailError = Object.assign(new Error('Delivery refused for bestallare@rjl.se'),{
+    code:'MailRejected',statusCode:422,details:{address:'another@example.test'},
+  });
+  const checkout = await request("/api/orders","POST",{
+    orderer:{purchaserEmail:"bestallare@rjl.se"},
+    cart:[{badgeId:"catalog-test",articleNumber:"9999",productType:"dorrskylt",quantity:2,unitPrice:1,lineTotal:2}],
+  },token);
+  assert.equal(checkout.status,200);
+  const {order} = await checkout.json();
+  assert.deepEqual([order.cart[0].unitPrice,order.cart[0].lineTotal,order.orderTotal],[340,680,680]);
+  assert.equal(JSON.parse(blobs.get("orders.json"))[0].orderTotal,680);
+  assert.ok(loggedMessages.some(([context,details]) => context.includes(order.submissionNumber) && details === 'MailRejected (422)'));
+
+  synchronizeTwoOrderReads();
+  const simultaneousOrders = await Promise.all(['one','two'].map(label => request('/api/orders','POST',{
+    orderer:{purchaserEmail:'bestallare@rjl.se'},
+    orderDetails:{customerReference:label},
+    cart:[{badgeId:'catalog-test',articleNumber:'9999',quantity:1}],
+  },token)));
+  assert.deepEqual(simultaneousOrders.map(response => response.status),[200,200]);
+  assert.equal(orderConflicts,1);
+  let savedOrders = JSON.parse(blobs.get('orders.json'));
+  assert.equal(savedOrders.length,3);
+  assert.equal(new Set(savedOrders.map(order => order.submissionNumber)).size,3);
+
+  synchronizeTwoOrderReads();
+  const simultaneousEdits = await Promise.all([
+    request(`/api/orders/${order.id}`,'PUT',{orderDetails:{customerReference:'edited'}},token),
+    request(`/api/orders/${order.id}/approval`,'PATCH',{action:'needs_info'},token),
+  ]);
+  assert.deepEqual(simultaneousEdits.map(response => response.status).sort(),[200,409]);
+  assert.match((await simultaneousEdits.find(response => response.status === 409).json()).message,/samtidigt/);
+  assert.equal(orderConflicts,2);
+  savedOrders = JSON.parse(blobs.get('orders.json'));
+  assert.equal(savedOrders.length,3);
+  const edited = savedOrders.find(saved => saved.id === order.id);
+  if (simultaneousEdits[0].ok) {
+    assert.equal(edited.customerReference,'edited');
+    assert.equal(edited.status,order.status);
+  } else {
+    assert.equal(edited.status,'behöver_kompletteras');
+    assert.equal(edited.customerReference,order.customerReference);
+  }
+
   unavailable = true;
   assert.equal((await request("/api/orders","GET",undefined,token)).status,503);
   assert.equal((await request("/api/admin/sign-symbols/hanging","PUT",{symbols:[]},token)).status,500);
   assert.deepEqual(JSON.parse(blobs.get("hanging-sign-symbols-v1.json")),symbols);
   assert.deepEqual(localState(),before);
+
+  unavailable = false;
+  const secondLogin = await request('/api/account/login','POST',{email,password});
+  assert.equal(secondLogin.status,200);
+  const otherSession = (await secondLogin.json()).token;
+  const buyerLogin = await request('/api/account/login','POST',{email:'buyer@example.test',password});
+  assert.equal(buyerLogin.status,200);
+  const buyerSession = (await buyerLogin.json()).token;
+  assert.equal((await request('/api/account/me','GET',undefined,otherSession)).status,200);
+  const newPassword = "updated-integration-123";
+  const failedPasswordChange = await request('/api/account/change-password','POST',{currentPassword:'wrong-password',newPassword},token);
+  assert.equal(failedPasswordChange.status,403);
+  assert.equal((await request('/api/account/me','GET',undefined,otherSession)).status,200);
+  const changedPassword = await request("/api/account/change-password","POST",{currentPassword:password,newPassword},token);
+  assert.equal(changedPassword.status,200);
+  const currentSession = await request('/api/account/me','GET',undefined,token);
+  assert.equal(currentSession.status,200);
+  assert.equal((await currentSession.json()).user.sessionVersion,undefined);
+  assert.ok(JSON.parse(blobs.get('users.json')).find(user => user.id === admin.id).sessionVersion);
+  assert.equal((await request('/api/account/me','GET',undefined,otherSession)).status,401);
+  assert.equal((await fetch(`${base}/api/orders`,{headers:{'x-admin-password':`account:${otherSession}`}})).status,401);
+  assert.equal((await request('/api/account/me','GET',undefined,buyerSession)).status,200);
+  assert.equal((await request("/api/account/login","POST",{email,password})).status,401);
+  const loginAfterChange = await request("/api/account/login","POST",{email,password:newPassword});
+  assert.equal(loginAfterChange.status,200);
+  const newSession = (await loginAfterChange.json()).token;
+  assert.equal((await request('/api/account/me','GET',undefined,newSession)).status,200);
+
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const response = await request("/api/account/login","POST",{email,password:"wrong-password"});
+    assert.equal(response.status,401);
+  }
+  const limitedAccount = await request("/api/account/login","POST",{email:` ${email.toUpperCase()} `,password:newPassword});
+  assert.equal(limitedAccount.status,429);
+  assert.ok(Number(limitedAccount.headers.get("Retry-After")) > 0);
+
+  const oversized = await request("/api/account/login","POST",{email,password:"a".repeat(17000)});
+  assert.equal(oversized.status,413);
+  for (let attempt = 0; attempt < 47; attempt++) {
+    assert.equal((await request("/api/account/login","POST",{email:`test-${attempt}@example.test`})).status,401);
+  }
+  const limitedIp = await request("/api/account/login","POST",{email:"another@example.test"});
+  assert.equal(limitedIp.status,429);
+  assert.ok(Number(limitedIp.headers.get("Retry-After")) > 0);
+
+  // Simulate another instance rotating the account version while this instance still holds the sessions.
+  const externallyUpdatedUsers = JSON.parse(blobs.get('users.json'));
+  externallyUpdatedUsers.find(user => user.id === admin.id).sessionVersion = 'different-version';
+  blobs.set('users.json',Buffer.from(JSON.stringify(externallyUpdatedUsers)));
+  assert.equal((await request('/api/account/me','GET',undefined,token)).status,401);
+  assert.equal((await request('/api/account/me','GET',undefined,newSession)).status,401);
+  assert.equal((await request('/api/account/me','GET',undefined,buyerSession)).status,200);
+  const log = inspect(loggedMessages,{depth:null});
+  for (const address of [email,application.email,'bestallare@rjl.se','another@example.test','kontakt@example.test']) {
+    assert.ok(!log.includes(address));
+  }
+  assert.match(log,/Unavailable \(503\)/);
 });

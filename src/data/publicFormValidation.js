@@ -1,5 +1,6 @@
 import {badgeCheckoutErrors} from "./badgeProduction";
 import { getBadgeFieldLabel, hasBadgeField } from "./productHelpers";
+import { isRjlEmail, portalOrderEmail, RJL_EMAIL_ERROR } from './portalOrderEmail';
 
 // Use the existing product validator's message and attach it to its visible control.
 export function productErrorField(message, product) {
@@ -42,13 +43,18 @@ export function productErrorField(message, product) {
 }
 
 export function checkoutFieldErrors(orderer = {}, details = {}, {badgeOnly=false,delivery={}} = {}) {
-  if(badgeOnly)return badgeCheckoutErrors(orderer,delivery);
+  const validPurchaserEmail = isRjlEmail(portalOrderEmail(orderer));
+  if (badgeOnly) {
+    const errors = badgeCheckoutErrors(orderer, delivery);
+    if (!validPurchaserEmail) errors.ordererEmail = RJL_EMAIL_ERROR;
+    return errors;
+  }
   const errors = {};
   if (!String(orderer.accountNumber || "").trim()) errors.accountNumber = "Fyll i ansvarsnummer.";
-  const email=badgeOnly?(orderer.purchaserEmail||orderer.ordererEmail):orderer.ordererEmail;
+  const email = orderer.ordererEmail;
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errors.ordererEmail = "Kontrollera e-postadressen.";
-  if (!badgeOnly && orderer.purchaserEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(orderer.purchaserEmail.trim())) errors.purchaserEmail = "Kontrollera beställarens mejladress.";
-  if (!badgeOnly && details.priority === "datum" && !details.requestedCompletionDate) errors.requestedCompletionDate = "Välj önskat datum.";
+  if (!validPurchaserEmail) errors.purchaserEmail = RJL_EMAIL_ERROR;
+  if (details.priority === "datum" && !details.requestedCompletionDate) errors.requestedCompletionDate = "Välj önskat datum.";
   return errors;
 }
 

@@ -13,6 +13,13 @@ const snapshot={project,catalog:{articles:[]},quote:{orderTotal:100},createdAt:'
 beforeEach(()=>{global.fetch=jest.fn();window.scrollTo=jest.fn();});
 afterEach(()=>{cleanup();jest.restoreAllMocks();});
 const reply=data=>({ok:true,json:async()=>data});
+test('a session rejected by the notifications endpoint is sent back to login',async()=>{
+ const sessionExpired=jest.fn(),onOrdersUpdated=jest.fn();
+ fetch.mockResolvedValue({ok:false,status:401});
+ render(<OrderNotifications session={{token:'expired-session'}} onOrdersUpdated={onOrdersUpdated} onSessionExpired={sessionExpired}/>);
+ await waitFor(()=>expect(sessionExpired).toHaveBeenCalledWith('expired-session'));
+ expect(onOrdersUpdated).not.toHaveBeenCalled();
+});
 test('Buyer requests changes by clicking a frozen sign in the proof',async()=>{
  let current={...pending};const sign={drawingId:'d',markerId:'m',position:'S001',drawingName:'Plan 2',text:'LAB'};
  fetch.mockImplementation(async(url,options)=>{

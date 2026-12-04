@@ -29,13 +29,14 @@ test('proof-only articles still produce project orders both on drawings and with
  assert.equal(cart.reduce((sum,item)=>sum+item.quantity,0),3);
 });
 test('the storefront order endpoint rejects proof-only carts even for logged-in admins',async()=>{
+ const {portalOrderEmail,isRjlEmail}=require('../src/data/portalOrderEmail');
  const source=require('node:fs').readFileSync(require('node:path').join(__dirname,'server.js'),'utf8');
  const route=source.match(/app\.post\("\/api\/orders", asyncRoute\([\s\S]*?\n\}\)\);/)[0];
  let handler;
- require('node:vm').runInNewContext(route,{app:{post:(_path,fn)=>{handler=fn;}},asyncRoute:fn=>fn,accountSession:async req=>req.session,readCatalog:async()=>catalog,hasProofOnlyItems});
+ require('node:vm').runInNewContext(route,{app:{post:(_path,fn)=>{handler=fn;}},asyncRoute:fn=>fn,accountSession:async req=>req.session,readCatalog:async()=>catalog,hasProofOnlyItems,portalOrderEmail,isRjlEmail});
  for(const role of ['bestallare','personal','admin']){
   const response={status(code){this.code=code;return this;},json(body){this.body=body;return this;}};
-  await handler({headers:{authorization:'Bearer test'},session:{role},body:{cart:[{articleId:'proof',storefrontOrderable:true}]}},response);
+  await handler({headers:{authorization:'Bearer test'},session:{role},body:{orderer:{purchaserEmail:'test@rjl.se'},cart:[{articleId:'proof',storefrontOrderable:true}]}},response);
   assert.equal(response.code,403);assert.match(response.body.message,/Projekt & Korrektur/);
  }
 });

@@ -10,6 +10,11 @@ const {installProjectOrderFiles,withProjectProductionArtwork}=require('./project
 const {installBraLivNameBadges}=require('../src/data/braLivNameBadges');
 const {installDirectionArticles}=require('../src/data/directionSigns');
 const {buildOrderConfirmationEmail}=require('./orderConfirmationEmail');
+const {logServerError}=require('./serverLog');
+const {requestRateLimit}=require('./requestRateLimit');
+const {hashPassword,verifyPassword}=require('./accountPasswords');
+const {newVerification,verificationDigest,needsEmailVerification,verificationMailer,RESEND_DELAY}=require('./accountVerification');
+const {isRjlEmail,portalOrderEmail,RJL_EMAIL_ERROR}=require('../src/data/portalOrderEmail');
 const {buyerOrderVisible}=require('../src/data/buyerOrders');
 const {installHangingSignPlotter}=require('./hangingSignPlotter');
 const {installArticleProduction,snapshotProductionFiles}=require('./articleProduction');
@@ -36,13 +41,14 @@ const {hasProofOnlyItems}=require('../src/data/catalogVisibility');
 const {isBadgeOrder,isBadgeItem,splitBadgeOrder,normalizeBadgeDelivery,badgeCheckoutErrors}=require('../src/data/badgeProduction');
 const {attachBadgeProduction}=require('./badgeProduction');
 const {attachOTBoards} = require("./otBoards");
+const {priceCheckoutCart,CheckoutPricingError} = require("./checkoutPricing");
 const {canRead} = require("../src/data/permissions");
 const {installHomepageNotice} = require("./homepageNotice");
 const {normalizeHomepageImages} = require("./homepageImages");
 const express = require("express");
+const {installHttpSecurity} = require('./httpSecurity');
 const { installProfessionProducts } = require("../src/data/professionProducts");
 const { installNameBadge0201 } = require("../src/data/nameBadge0201");
-const cors = require("cors");
 const path = require("path");
 const crypto = require("crypto");
 const { groupProjectOrderItems, buildProjectOrderItems } = require("./projectOrderGrouping");
@@ -51,8 +57,22 @@ const { EmailClient } = require("@azure/communication-email");
 
 const app = express();
 const PORT = process.env.PORT || 8080;
+const developmentMode = process.argv.includes('--development') && process.env.NODE_ENV !== 'production';
 
-app.use(cors());
+const trustedProxies = process.env.JSF_TRUSTED_PROXIES?.split(',').map(value => value.trim()).filter(Boolean);
+if (trustedProxies?.length) app.set('trust proxy', trustedProxies);
+
+installHttpSecurity(app,{development:developmentMode});
+app.post('/api/orders', requestRateLimit({
+  limit:30, windowMs:10 * 60 * 1000,
+  message:'För många försök att skicka en beställning. Vänta en stund och försök igen.',
+}));
+const loginWindowMs = 15 * 60 * 1000;
+const loginLimitMessage = 'För många inloggningsförsök. Vänta en stund och försök igen.';
+app.post('/api/account/login', requestRateLimit({limit:60,windowMs:loginWindowMs,message:loginLimitMessage}));
+const verificationPaths = ['/api/account/register','/api/account/resend-verification','/api/account/verify-email'];
+app.post(verificationPaths, requestRateLimit({limit:30,windowMs:loginWindowMs,message:'För många försök att verifiera e-postadressen. Vänta en stund och försök igen.'}));
+app.post(['/api/account/login','/api/account/change-password',...verificationPaths], express.json({limit:'16kb'}));
 app.use(express.json({ limit: "35mb" }));
 
 function asyncRoute(handler) {
@@ -72,7 +92,7 @@ for (const folder of ["cmaps","iccs","standard_fonts","wasm"]) {
 }
 
 const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING?.trim();
-const useDevStorage = !connectionString && process.argv.includes("--development") && process.env.NODE_ENV !== "production";
+const useDevStorage = !connectionString && developmentMode;
 if (!connectionString && !useDevStorage) {
   throw new Error("AZURE_STORAGE_CONNECTION_STRING saknas. JSF Flow kräver Azure Blob Storage.");
 }
@@ -131,7 +151,11 @@ async function prepareOrderParts(order, existing, childId=crypto.randomUUID()) {
   return parts;
 }
 async function readOrders() {
-  const stored=await readStoredOrders(),result=[];
+  return normalizeOrders(await readStoredOrders());
+}
+
+async function normalizeOrders(stored) {
+  const result=[];
   for(const order of stored){
     // Older unapproved mixed submissions are separated with stable IDs.
     if(!order.workflow && ["väntar_godkännande","behöver_kompletteras","ny"].includes(order.status)){
@@ -151,8 +175,58 @@ function addOrderStatusNotification(previous, next) {
   }];
 }
 
-async function writeOrders(orders) {
-  await writeBlobJson("orders.json", orders);
+class OrderWriteConflict extends Error {
+  constructor() {
+    super('Orderregistret uppdaterades samtidigt. Uppdatera listan och försök igen.');
+    this.status = 409;
+  }
+}
+
+async function readOrdersForUpdate() {
+  const blob = await projectsBlob('orders.json');
+  let response;
+  try {
+    response = await blob.download();
+  } catch (error) {
+    if (error.code === 'BlobNotFound' || error.details?.errorCode === 'BlobNotFound') {
+      return {orders:[],conditions:{ifNoneMatch:'*'}};
+    }
+    throw error;
+  }
+  if (!response.etag) throw new Error('Orderregistret saknar ETag.');
+  const chunks = [];
+  for await (const chunk of response.readableStreamBody) chunks.push(chunk);
+  const orders = await normalizeOrders(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  return {orders,conditions:{ifMatch:response.etag}};
+}
+
+async function writeOrders(snapshot, orders = snapshot.orders) {
+  if (!snapshot.conditions) throw new Error('Orderskrivningen saknar versionsvillkor.');
+  try {
+    await writeBlobJson('orders.json',orders,snapshot.conditions);
+  } catch (error) {
+    if (error.statusCode === 412 || error.code === 'BlobAlreadyExists' || error.details?.errorCode === 'BlobAlreadyExists') {
+      throw new OrderWriteConflict();
+    }
+    throw error;
+  }
+}
+
+async function addNewOrder(order) {
+  const childId = crypto.randomUUID();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const snapshot = await readOrdersForUpdate();
+    const {orders} = snapshot;
+    const parts = await prepareOrderParts({...order,submissionNumber:getNextSubmissionNumber(orders)},orders,childId);
+    if (order.source === 'manual') parts.forEach(part => addOrderStatusNotification({status:null},part));
+    orders.unshift(...parts);
+    try {
+      await writeOrders(snapshot);
+      return parts;
+    } catch (error) {
+      if (!(error instanceof OrderWriteConflict) || attempt === 4) throw error;
+    }
+  }
 }
 
 const CATALOG_BLOB_NAME = "catalog-v2.json";
@@ -217,41 +291,56 @@ const sessions = new Map();
 async function readUsers() {
   return readBlobJson("users.json", []);
 }
-async function writeUsers(users) {
-  await writeBlobJson("users.json", users);
+async function updateUsers(change) {
+  const blob = await projectsBlob('users.json');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let users = [], conditions = {ifNoneMatch:'*'};
+    try {
+      const response = await blob.download();
+      const chunks = [];
+      for await (const chunk of response.readableStreamBody) chunks.push(chunk);
+      users = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      conditions = {ifMatch:response.etag};
+    } catch (error) {
+      if (error.code !== 'BlobNotFound' && error.details?.errorCode !== 'BlobNotFound') throw error;
+    }
+    const result = change(users);
+    if (!result) return null;
+    try {
+      await writeBlobJson('users.json',users,conditions);
+      return result;
+    } catch (error) {
+      if (![409,412].includes(error.statusCode) || attempt === 3) throw error;
+    }
+  }
 }
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
-  return `${salt}:${crypto.scryptSync(password, salt, 64).toString("hex")}`;
-}
-function verifyPassword(password, stored) {
-  try {
-    const [salt, hash] = stored.split(":");
-    const expected = Buffer.from(hash, "hex");
-    const actual = crypto.scryptSync(password, salt, expected.length);
-    return crypto.timingSafeEqual(actual, expected);
-  } catch { return false; }
-}
 function publicUser(user) {
-  const { passwordHash, ...safe } = user;
-  return safe;
+  const { passwordHash, emailVerification, sessionVersion, ...safe } = user;
+  return {...safe,needsEmailVerification:needsEmailVerification(user)};
 }
+
+function sessionTokenFromRequest(req) {
+  const credential = String(req.headers['x-admin-password'] || '');
+  return credential.startsWith('account:') ? credential.slice(8) : String(req.headers.authorization || '').replace(/^Bearer /i,'');
+}
+
 function requireAccount(req, res, next) {
-  const token = (req.headers.authorization || "").replace(/^Bearer /i, "");
   accountSession(req).then(session => {
     if (!session) return res.status(401).json({ message: "Logga in igen." });
     req.accountId = session.id;
+    req.sessionVersion = session.sessionVersion;
     next();
   }).catch(next);
 }
 // Behörighet hämtas från ett godkänt konto, aldrig från ett gammalt administratörslösenord.
 async function accountSession(req) {
-  const credential = String(req.headers["x-admin-password"] || "");
-  const token = credential.startsWith("account:") ? credential.slice(8) : String(req.headers.authorization || "").replace(/^Bearer /i, "");
+  const token = sessionTokenFromRequest(req);
   const session = sessions.get(token);
   if (!session || session.expires < Date.now()) return null;
   const user = (await readUsers()).find(u => u.id === session.id);
-  if (!user || user.status !== "approved") return null;
+  if (!user || user.status !== "approved" || needsEmailVerification(user)
+    || (user.sessionVersion ?? null) !== session.sessionVersion || sessions.get(token) !== session) return null;
   return { ...session, role: user.role };
 }
 async function adminAccess(req) {
@@ -294,31 +383,97 @@ async function readAccess(req) {
 async function staffAccess(req) {
   return ["admin", "personal"].includes((await accountSession(req))?.role);
 }
-app.post("/api/account/register", asyncRoute(async (req, res) => {
-  try {
-    const { firstName, lastName, email, phone, organization, department, password } = req.body || {};
-    if (![firstName, lastName, email, organization].every(v => typeof v === "string" && v.trim()) ||
-        typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-        typeof password !== "string" || password.length < 12 || password.length > 128)
-      return res.status(400).json({ message: "Fyll i obligatoriska fält och välj ett lösenord med minst 12 tecken." });
-    const users = await readUsers();
-    if (users.some(u => u.email === email.trim().toLowerCase())) return res.status(409).json({ message: "E-postadressen är redan registrerad." });
-    users.push({ id: crypto.randomUUID(), firstName: firstName.trim(), lastName: lastName.trim(), email: email.trim().toLowerCase(), phone: String(phone || "").trim(), organization: organization.trim(), department: String(department || "").trim(), passwordHash: hashPassword(password), role: "bestallare", status: "pending", createdAt: new Date().toISOString() });
-    await writeUsers(users);
-    return res.status(201).json({ success: true, message: "Ansökan skickad. Du kan logga in när admin har godkänt kontot." });
-  } catch (error) { console.error(error); return res.status(500).json({ message: "Kunde inte spara ansökan." }); }
+const verificationResponse = 'Om en verifieringslänk kan skickas får du den via e-post. Kontrollera även skräpposten.';
+const unavailableVerification = 'Verifieringsmejl kan inte skickas just nu. Försök igen senare.';
+function normalizedAccountEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+function validAccountEmail(email) {
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+function deliverVerification(mail,address,token) {
+  void mail(address,token).catch(error => logServerError('Kunde inte skicka verifieringsmejl:',error));
+}
+app.post('/api/account/register', asyncRoute(async (req,res) => {
+  const {firstName,lastName,phone,organization,department} = req.body || {};
+  const email = normalizedAccountEmail(req.body?.email);
+  if (!validAccountEmail(email) || ![firstName,lastName,organization].every(value => typeof value === 'string' && value.trim() && value.length <= 200)) {
+    return res.status(400).json({message:'Fyll i namn, e-postadress och organisation.'});
+  }
+  const mail = verificationMailer();
+  if (!mail) return res.status(503).json({message:unavailableVerification});
+  const {token,record} = newVerification();
+  const user = {id:crypto.randomUUID(),firstName:firstName.trim(),lastName:lastName.trim(),email,phone:String(phone || '').trim().slice(0,200),organization:organization.trim(),department:String(department || '').trim().slice(0,200),role:'bestallare',status:'pending',createdAt:new Date().toISOString(),emailVerificationRequired:true,emailVerification:record};
+  const created = await updateUsers(users => {
+    if (users.some(account => normalizedAccountEmail(account.email) === email)) return null;
+    users.push(user);
+    return true;
+  });
+  res.set('Cache-Control','no-store').status(202).json({message:verificationResponse});
+  if (created) deliverVerification(mail,email,token);
 }));
-app.post("/api/account/login", asyncRoute(async (req, res) => {
+
+app.post('/api/account/resend-verification', asyncRoute(async (req,res) => {
+  const email = normalizedAccountEmail(req.body?.email);
+  if (!validAccountEmail(email)) return res.status(400).json({message:'Ange en giltig e-postadress.'});
+  const mail = verificationMailer();
+  if (!mail) return res.status(503).json({message:unavailableVerification});
+  const {token,record} = newVerification();
+  const updated = await updateUsers(users => {
+    const user = users.find(account => normalizedAccountEmail(account.email) === email);
+    if (!user || user.status === 'rejected' || !needsEmailVerification(user) || record.issuedAt - (user.emailVerification?.issuedAt ?? 0) < RESEND_DELAY) return null;
+    user.emailVerificationRequired = true;
+    user.emailVerification = record;
+    return true;
+  });
+  res.set('Cache-Control','no-store').status(202).json({message:verificationResponse});
+  if (updated) deliverVerification(mail,email,token);
+}));
+
+app.post('/api/account/verify-email', asyncRoute(async (req,res) => {
+  const {token,password} = req.body || {};
+  const tokenHash = verificationDigest(token);
+  const invalidLink = 'Länken är ogiltig eller har gått ut. Be om en ny verifieringslänk.';
+  const matches = user => user?.status !== 'rejected' && !user?.emailVerifiedAt && user?.emailVerification?.digest === tokenHash && user.emailVerification.expiresAt > Date.now();
+  res.set('Cache-Control','no-store');
+  if (!tokenHash || !(await readUsers()).some(matches)) return res.status(400).json({message:invalidLink});
+  if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
+    return res.status(400).json({message:'Lösenordet måste vara 12–128 tecken.'});
+  }
+  const passwordHash = await hashPassword(password);
+  const verified = await updateUsers(users => {
+    const user = users.find(matches);
+    if (!user) return null;
+    user.passwordHash = passwordHash;
+    user.emailVerifiedAt = new Date().toISOString();
+    delete user.emailVerification;
+    return true;
+  });
+  if (!verified) return res.status(400).json({message:invalidLink});
+  return res.json({message:'E-postadressen är bekräftad. Du kan logga in när en administratör har godkänt kontot.'});
+}));
+const limitAccountLogin = requestRateLimit({
+  limit:10, windowMs:loginWindowMs, message:loginLimitMessage,
+  key:req => crypto.createHash('sha256').update(req.loginEmail).digest('hex'),
+});
+app.post("/api/account/login", (req, res, next) => {
+  const {email, password} = req.body || {};
+  req.loginEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!req.loginEmail || req.loginEmail.length > 254 || typeof password !== 'string' || !password || password.length > 128) {
+    return res.status(401).json({message:'Fel e-postadress eller lösenord.'});
+  }
+  next();
+}, limitAccountLogin, asyncRoute(async (req, res) => {
   try {
-    const { email, password } = req.body || {};
     const users = await readUsers();
-    const user = users.find(u => u.email === String(email || "").trim().toLowerCase());
-    if (!user || !verifyPassword(String(password || ""), user.passwordHash)) return res.status(401).json({ message: "Fel e-postadress eller lösenord." });
+    const user = users.find(u => u.email === req.loginEmail);
+    if (!await verifyPassword(req.body.password, user?.passwordHash)) return res.status(401).json({ message: "Fel e-postadress eller lösenord." });
+    if (needsEmailVerification(user)) return res.status(403).json({message:'Bekräfta först din e-postadress via verifieringsmejlet.'});
     if (user.status !== "approved") return res.status(403).json({ message: user.status === "rejected" ? "Kontot har inte godkänts." : "Kontot väntar på godkännande." });
     const token = crypto.randomBytes(32).toString("hex");
-    sessions.set(token, { id: user.id, role: user.role, status: user.status, expires: Date.now() + 8 * 60 * 60 * 1000 });
+    sessions.set(token, { id: user.id, role: user.role, status: user.status, sessionVersion:user.sessionVersion ?? null, expires: Date.now() + 8 * 60 * 60 * 1000 });
     return res.json({ token, user: publicUser(user) });
-  } catch (error) { console.error(error); return res.status(500).json({ message: "Inloggningen misslyckades." }); }
+  } catch (error) { logServerError('Inloggningen misslyckades:',error); return res.status(500).json({ message: "Inloggningen misslyckades." }); }
 }));
 app.get("/api/account/me", requireAccount, asyncRoute(async (req, res) => {
   try {
@@ -340,25 +495,40 @@ app.patch("/api/account/me", requireAccount, asyncRoute(async (req, res) => {
     if (!patch.firstName && Object.prototype.hasOwnProperty.call(patch, "firstName")) return res.status(400).json({ message: "Förnamn krävs." });
     if (!patch.lastName && Object.prototype.hasOwnProperty.call(patch, "lastName")) return res.status(400).json({ message: "Efternamn krävs." });
     if (!patch.organization && Object.prototype.hasOwnProperty.call(patch, "organization")) return res.status(400).json({ message: "Organisation krävs." });
-    const users = await readUsers();
-    const user = users.find(u => u.id === req.accountId && u.status === "approved");
+    const user = await updateUsers(users => {
+      const current = users.find(u => u.id === req.accountId && u.status === 'approved' && !needsEmailVerification(u));
+      if (!current) return null;
+      return Object.assign(current,patch,{updatedAt:new Date().toISOString()});
+    });
     if (!user) return res.status(403).json({ message: "Kontot är inte aktivt." });
-    Object.assign(user, patch, { updatedAt: new Date().toISOString() });
-    await writeUsers(users);
     return res.json({ user: publicUser(user) });
-  } catch (error) { console.error(error); return res.status(500).json({ message: "Kunde inte spara profiluppgifterna." }); }
+  } catch (error) { logServerError('Kunde inte spara profiluppgifterna:',error); return res.status(500).json({ message: "Kunde inte spara profiluppgifterna." }); }
 }));
 app.post("/api/account/change-password", requireAccount, asyncRoute(async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
     if (typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128) return res.status(400).json({ message: "Nytt lösenord måste vara 12–128 tecken." });
-    const users = await readUsers();
-    const user = users.find(u => u.id === req.accountId && u.status === "approved");
-    if (!user || !verifyPassword(String(currentPassword || ""), user.passwordHash)) return res.status(403).json({ message: "Nuvarande lösenord stämmer inte." });
-    user.passwordHash = hashPassword(newPassword);
-    await writeUsers(users);
-    return res.json({ message: "Lösenordet har ändrats." });
-  } catch (error) { console.error(error); return res.status(500).json({ message: "Kunde inte ändra lösenord." }); }
+    const current = (await readUsers()).find(u => u.id === req.accountId && u.status === "approved");
+    if (current && (current.sessionVersion ?? null) !== req.sessionVersion) return res.status(401).json({message:'Logga in igen.'});
+    if (!current || !await verifyPassword(String(currentPassword || ""), current.passwordHash)) return res.status(403).json({ message: "Nuvarande lösenord stämmer inte." });
+    const passwordHash = await hashPassword(newPassword);
+    const sessionVersion = crypto.randomUUID();
+    const changed = await updateUsers(users => {
+      const user = users.find(u => u.id === req.accountId && u.status === 'approved' && !needsEmailVerification(u));
+      if (!user || user.passwordHash !== current.passwordHash || (user.sessionVersion ?? null) !== req.sessionVersion) return null;
+      user.passwordHash = passwordHash;
+      user.sessionVersion = sessionVersion;
+      return true;
+    });
+    if (!changed) return res.status(409).json({message:"Kontot har ändrats. Försök igen."});
+    const currentToken = sessionTokenFromRequest(req);
+    for (const [token,session] of sessions) {
+      if (session.id !== req.accountId || session.sessionVersion === sessionVersion) continue;
+      if (token === currentToken) session.sessionVersion = sessionVersion;
+      else sessions.delete(token);
+    }
+    return res.json({ message: "Lösenordet har ändrats. Övriga sessioner har loggats ut." });
+  } catch (error) { logServerError('Kunde inte ändra lösenord:',error); return res.status(500).json({ message: "Kunde inte ändra lösenord." }); }
 }));
 app.get("/api/account/orders", requireAccount, asyncRoute(async (req, res) => {
   try {
@@ -396,7 +566,8 @@ app.get("/api/account/notifications", requireAccount, asyncRoute(async (req, res
 }));
 app.post("/api/account/notifications/clear-read", requireAccount, asyncRoute(async (req, res) => {
   try {
-    const orders = await readOrders();
+    const snapshot = await readOrdersForUpdate();
+    const {orders} = snapshot;
     const clearedIds = [];
     const now = new Date().toISOString();
     const user=(await readUsers()).find(user=>user.id===req.accountId);
@@ -405,10 +576,13 @@ app.post("/api/account/notifications/clear-read", requireAccount, asyncRoute(asy
         if (event.readAt && !event.dismissedAt) { event.dismissedAt = now; clearedIds.push(event.id); }
       });
     });
-    if (clearedIds.length) await writeOrders(orders);
+    if (clearedIds.length) await writeOrders(snapshot);
     clearedIds.push(...await projectProofApprovals.clearRead(user));
     return res.json({ success: true, clearedIds });
-  } catch { return res.status(500).json({ message: "Kunde inte rensa lästa notiser." }); }
+  } catch (error) {
+    if (error instanceof OrderWriteConflict) throw error;
+    return res.status(500).json({ message: "Kunde inte rensa lästa notiser." });
+  }
 }));
 app.patch("/api/account/notifications/:id/read", requireAccount, asyncRoute(async (req, res) => {
   try {
@@ -417,18 +591,22 @@ app.patch("/api/account/notifications/:id/read", requireAccount, asyncRoute(asyn
       const event=await projectProofApprovals.markRead(user,req.params.id);
       return event?res.json({success:true,notification:event}):res.status(404).json({message:'Notisen hittades inte.'});
     }
-    const orders = await readOrders();
+    const snapshot = await readOrdersForUpdate();
+    const {orders} = snapshot;
     const user=(await readUsers()).find(user=>user.id===req.accountId);
     const order = orders.find(order => orderBelongsToUser(order,user) && (user.role !== 'bestallare' || buyerOrderVisible(order)) && (order.statusNotifications || []).some(event => event.id === req.params.id));
     if (!order) return res.status(404).json({ message: "Notisen hittades inte." });
     const event = order.statusNotifications.find(event => event.id === req.params.id);
     event.readAt = event.readAt || new Date().toISOString();
-    await writeOrders(orders);
+    await writeOrders(snapshot);
     return res.json({ success: true, notification: event });
-  } catch { return res.status(500).json({ message: "Kunde inte markera notisen som läst." }); }
+  } catch (error) {
+    if (error instanceof OrderWriteConflict) throw error;
+    return res.status(500).json({ message: "Kunde inte markera notisen som läst." });
+  }
 }));
 app.post("/api/account/logout", requireAccount, (req, res) => {
-  sessions.delete((req.headers.authorization || "").replace(/^Bearer /i, ""));
+  sessions.delete(sessionTokenFromRequest(req));
   res.json({ success: true });
 });
 app.get("/api/admin/users", asyncRoute(async (req, res) => {
@@ -442,15 +620,21 @@ app.patch("/api/admin/users/:id", asyncRoute(async (req, res) => {
   if ((status && !["approved", "rejected", "pending"].includes(status)) || (role && !["bestallare", "personal", "admin"].includes(role)))
     return res.status(400).json({ message: "Ogiltig status eller roll." });
   try {
-    const users = await readUsers();
-    const user = users.find(u => u.id === req.params.id);
+    let verificationRequired;
+    const user = await updateUsers(users => {
+      const current = users.find(u => u.id === req.params.id);
+      verificationRequired = Boolean(current && status === 'approved' && needsEmailVerification(current));
+      if (!current || verificationRequired) return null;
+      if (current.status === 'pending' && !current.emailVerifiedAt) current.emailVerificationRequired = true;
+      if (status) current.status = status;
+      if (role) current.role = role;
+      return current;
+    });
+    if (verificationRequired) return res.status(409).json({message:'Användaren måste bekräfta sin e-postadress innan kontot kan aktiveras.'});
     if (!user) return res.status(404).json({ message: "Användaren hittades inte." });
-    if (status) user.status = status;
-    if (role) user.role = role;
     for (const session of sessions.values()) {
       if (session.id === user.id) { session.role = user.role; session.status = user.status; }
     }
-    await writeUsers(users);
     return res.json({ user: publicUser(user) });
   } catch { return res.status(500).json({ message: "Kunde inte uppdatera användaren." }); }
 }));
@@ -459,7 +643,8 @@ app.patch("/api/admin/users/:id", asyncRoute(async (req, res) => {
 app.get("/api/catalog", asyncRoute(async (req, res) => {
   try {
     const catalog = await readCatalog();
-    res.set({"Cache-Control":"private, no-store",Vary:"Authorization, x-admin-password"});
+    res.set('Cache-Control','private, no-store');
+    res.vary(['Authorization','x-admin-password']);
     if (!(await accountSession(req))) {
       if(req.headers.authorization || req.headers["x-admin-password"])
         return res.status(401).json({message:"Logga in igen för att hämta hela artikelregistret."});
@@ -470,6 +655,14 @@ app.get("/api/catalog", asyncRoute(async (req, res) => {
       readDrawingLibrary(), readBlobJson("hanging-sign-symbols-v1.json", null), readBlobJson("door-sign-symbols-v1.json", null)
     ]);
     catalog.signSymbols = {hanging:hangingSymbols, door:doorSymbols};
+    return res.json(attachOTBoards(attachElevatorBoards(catalog,drawings),drawings));
+  } catch (error) {
+    logServerError("Fel vid läsning av artikelregister:", error);
+    return res.status(500).json({ message: "Kunde inte läsa artikelregistret." });
+  }
+}));
+
+function attachElevatorBoards(catalog,drawings) {
     const folders=drawings.folders||[];
     const articleByNumber = new Map((catalog.articles||[]).map(article=>[String(article.articleNumber||"").trim(),article]));
     const variants=[];
@@ -492,12 +685,8 @@ app.get("/api/catalog", asyncRoute(async (req, res) => {
       article.elevatorBoardConfig=variants[0].board;
       article.fields={...(article.fields||{}),quantity:false};
     }
-    return res.json(attachOTBoards(catalog,drawings));
-  } catch (error) {
-    console.error("Fel vid läsning av artikelregister:", error);
-    return res.status(500).json({ message: "Kunde inte läsa artikelregistret." });
-  }
-}));
+    return catalog;
+}
 
 app.put("/api/admin/sign-symbols/:library", asyncRoute(async (req, res) => {
   try {
@@ -517,7 +706,7 @@ app.put("/api/admin/sign-symbols/:library", asyncRoute(async (req, res) => {
     await writeBlobJson(files[library], symbols);
     return res.json({symbols});
   } catch (error) {
-    console.error("Kunde inte spara symbolbiblioteket:", error.message);
+    logServerError("Kunde inte spara symbolbiblioteket:", error);
     return res.status(500).json({message:"Kunde inte spara symbolbiblioteket i Azure. Försök igen."});
   }
 }));
@@ -532,7 +721,7 @@ app.put("/api/admin/catalog", asyncRoute(async (req, res) => {
     const catalog = await writeCatalog(req.body || {});
     return res.json({ success: true, catalog });
   } catch (error) {
-    console.error("Fel vid sparning av artikelregister:", error);
+    logServerError("Fel vid sparning av artikelregister:", error);
     return res.status(500).json({ success: false, message: "Kunde inte spara artikelregistret." });
   }
 }));
@@ -622,7 +811,7 @@ app.get("/api/projects", asyncRoute(async (req, res) => {
     const reservations=await orderNumbers.reservations();
     res.set("Cache-Control","no-store").json({ projects:projects.map(project=>({...project,reservedOrderNumber:reservations[`project:${project.id}`]||project.orderNumber||null})), folders:await projectFolders.readFolders() });
   }
-  catch (e) { console.error(e); res.status(500).json({ message: "Kunde inte läsa projekt." }); }
+  catch (e) { logServerError('Kunde inte läsa projekt:',e); res.status(500).json({ message: "Kunde inte läsa projekt." }); }
 }));
 app.post("/api/projects", asyncRoute(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
@@ -636,7 +825,7 @@ app.post("/api/projects", asyncRoute(async (req, res) => {
     projects.unshift(project);
     await writeProjects(projects);
     res.status(201).json({ project });
-  } catch (e) { console.error(e); res.status(e.status||500).json({ message:e.status?e.message:"Kunde inte skapa projekt." }); }
+  } catch (e) { logServerError('Kunde inte skapa projekt:',e); res.status(e.status||500).json({ message:e.status?e.message:"Kunde inte skapa projekt." }); }
 }));
 app.patch("/api/projects/:id", asyncRoute(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
@@ -653,7 +842,7 @@ app.patch("/api/projects/:id", asyncRoute(async (req, res) => {
     projects[index] = project;
     await writeProjects(projects);
     res.json({ project });
-  } catch (e) { console.error(e); res.status(e.status||500).json({ message:e.status?e.message:"Kunde inte spara projekt." }); }
+  } catch (e) { logServerError('Kunde inte spara projekt:',e); res.status(e.status||500).json({ message:e.status?e.message:"Kunde inte spara projekt." }); }
 }));
 app.delete("/api/projects/:id", asyncRoute(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
@@ -665,7 +854,7 @@ app.delete("/api/projects/:id", asyncRoute(async (req, res) => {
     // and retain stored PDF assets rather than risking shared file references.
     await writeProjects(remaining);
     res.json({ success: true });
-  } catch (e) { console.error(e); res.status(500).json({ message: "Kunde inte ta bort projektet." }); }
+  } catch (e) { logServerError('Kunde inte ta bort projektet:',e); res.status(500).json({ message: "Kunde inte ta bort projektet." }); }
 }));
 app.post("/api/projects/:id/drawings", asyncRoute(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
@@ -685,7 +874,7 @@ app.post("/api/projects/:id/drawings", asyncRoute(async (req, res) => {
     project.updatedAt = new Date().toISOString();
     await writeProjects(projects);
     res.status(201).json({ drawing });
-  } catch (e) { console.error(e); res.status(500).json({ message: "Kunde inte ladda upp ritningen." }); }
+  } catch (e) { logServerError('Kunde inte ladda upp ritningen:',e); res.status(500).json({ message: "Kunde inte ladda upp ritningen." }); }
 }));
 async function projectDrawingSnapshot(projectId,drawingId) {
   const project=(await readProjects()).find(project=>project.id===projectId);
@@ -704,7 +893,7 @@ app.get("/api/projects/:id/drawings/:drawingId/file", asyncRoute(async (req, res
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", "inline");
     res.send(source.bytes);
-  } catch (e) { console.error(e); res.status(500).json({ message: "Kunde inte öppna ritningen." }); }
+  } catch (e) { logServerError('Kunde inte öppna ritningen:',e); res.status(500).json({ message: "Kunde inte öppna ritningen." }); }
 }));
 
 // Skyltmarkeringar: koordinater normaliseras till varje PDF-sida (0..1).
@@ -728,7 +917,7 @@ app.post("/api/projects/:id/drawings/:drawingId/markers", asyncRoute(async (req,
     project.updatedAt = new Date().toISOString();
     await writeProjects(projects);
     return res.status(201).json({ marker, drawing });
-  } catch (e) { console.error(e); return res.status(400).json({ message: e.message || "Kunde inte spara markering." }); }
+  } catch (e) { logServerError('Kunde inte spara markering:',e); return res.status(400).json({ message: e.message || "Kunde inte spara markering." }); }
 }));
 app.patch("/api/projects/:id/drawings/:drawingId/markers/:markerId",createUpdateMarkerHandler({adminAccess,readProjects,writeProjects}));
 
@@ -743,7 +932,7 @@ app.delete("/api/projects/:id/drawings/:drawingId/markers/:markerId", asyncRoute
     project.updatedAt = new Date().toISOString();
     await writeProjects(projects);
     return res.json({ drawing });
-  } catch (e) { console.error(e); return res.status(500).json({ message: "Kunde inte ta bort markeringen." }); }
+  } catch (e) { logServerError('Kunde inte ta bort markeringen:',e); return res.status(500).json({ message: "Kunde inte ta bort markeringen." }); }
 }));
 
 async function readOrdersForProduction(){
@@ -771,7 +960,7 @@ function serializeProductionUpdate(handler) {
     const task = productionStatusQueue.then(() => handler(req, res));
     productionStatusQueue = task.catch(() => {});
     return task.catch(error => {
-      if (error.status !== 409) console.error("Produktionsstatus:", error);
+      if (error.status !== 409) logServerError("Produktionsstatus:", error);
       if (!res.headersSent) res.status(error.status === 409 ? 409 : 500).json({
         success:false,
         message:error.status === 409 ? error.message : "Kunde inte spara produktionsstatus eller uppdatera Ritningar. Försök igen."
@@ -780,17 +969,27 @@ function serializeProductionUpdate(handler) {
   };
 }
 
-async function saveProductionStatus(orders, index, previousOrder) {
-  await syncProjectBoardsOnProductionStart(previousOrder, orders[index]);
-  addOrderStatusNotification(previousOrder, orders[index]);
-  await writeOrders(orders);
+async function saveProductionStatus(snapshot, index, previousOrder) {
+  const order = snapshot.orders[index];
+  // An order already in production may still need a drawing sync after a failed attempt.
+  const beforeProduction = ['påbörjad','klar'].includes(previousOrder.status) ? {...previousOrder,status:'godkänd'} : previousOrder;
+  await syncProjectBoardsOnProductionStart(beforeProduction,order,{validateOnly:true});
+  addOrderStatusNotification(previousOrder,order);
+  await writeOrders(snapshot);
+  try {
+    await syncProjectBoardsOnProductionStart(beforeProduction,order);
+  } catch (error) {
+    logServerError('Ritningssynk:',error);
+    throw Object.assign(new Error('Produktionsstatusen sparades. Ritningarna kunde inte uppdateras. Upprepa statusändringen för att försöka igen.'),{status:409});
+  }
 }
 
 app.patch("/api/orders/:id/department-status", serializeProductionUpdate(async (req, res) => {
   if (!(await staffAccess(req))) return res.status(401).json({ success:false, message:"Obehörig" });
   const { department, status } = req.body || {};
   if (!["Layout", "Produktion", "Montering", "Packning"].includes(department) || !["ej_paborjad", "paborjad", "pausad", "klar"].includes(status)) return res.status(400).json({success:false,message:"Ogiltig avdelning eller status"});
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const index = orders.findIndex(o => String(o.id) === String(req.params.id));
   if (index < 0) return res.status(404).json({success:false,message:"Ordern hittades inte"});
   const order = orders[index];
@@ -806,7 +1005,7 @@ app.patch("/api/orders/:id/department-status", serializeProductionUpdate(async (
   const managed = ["godkänd", "påbörjad", "klar"].includes(String(order.status || "").toLowerCase());
   const nextStatus = managed ? (complete ? "klar" : started ? "påbörjad" : "godkänd") : order.status;
   orders[index] = { ...order, status: nextStatus, productionPlan:{ ...plan, departments }, updatedAt:new Date().toISOString() };
-  await saveProductionStatus(orders, index, order);
+  await saveProductionStatus(snapshot, index, order);
   return res.json({success:true,order:orders[index]});
 }));
 
@@ -821,7 +1020,8 @@ app.patch("/api/orders/:id/status", serializeProductionUpdate(async (req, res) =
   if (!allowedStatuses.includes(status)) {
     return res.status(400).json({ success: false, message: "Ogiltig status" });
   }
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const orderIndex = orders.findIndex((order) => order.id === id);
   if (orderIndex === -1) {
     return res.status(404).json({ success: false, message: "Beställningen hittades inte" });
@@ -837,7 +1037,7 @@ app.patch("/api/orders/:id/status", serializeProductionUpdate(async (req, res) =
   const previousOrder = orders[orderIndex];
   orders[orderIndex] = { ...orders[orderIndex], status, updatedAt:new Date().toISOString(),
     ...(status === "levererad" ? { deliveredAt: new Date().toISOString() } : { deliveredAt: null }) };
-  await saveProductionStatus(orders, orderIndex, previousOrder);
+  await saveProductionStatus(snapshot, orderIndex, previousOrder);
   return res.json({ success: true, message: "Status uppdaterad", order: orders[orderIndex] });
 }));
 
@@ -853,7 +1053,8 @@ app.patch("/api/orders/:id/approval", asyncRoute(async (req, res) => {
     return res.status(400).json({ success: false, message: "Ogiltig åtgärd" });
   }
 
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const orderIndex = orders.findIndex((order) => order.id === id);
   if (orderIndex === -1) {
     return res.status(404).json({ success: false, message: "Beställningen hittades inte" });
@@ -888,7 +1089,7 @@ app.patch("/api/orders/:id/approval", asyncRoute(async (req, res) => {
   }
 
   addOrderStatusNotification(current, orders[orderIndex]);
-  await writeOrders(orders);
+  await writeOrders(snapshot);
   return res.json({ success: true, order: orders[orderIndex] });
 }));
 
@@ -910,12 +1111,13 @@ function normalizeOrderDetails(order = {}) {
 
 // Shared project order flow includes drawing markers, standalone articles and Corel originals.
 const readProjectOrderAsset=installProjectOrderFiles(app,{readOrders:readOrdersForProduction,staffAccess,blobFor:projectsBlob,directory:__dirname});
-installProjectOrders(app,{readProjects,writeProjects,readOrders,writeOrders,readCatalog:readProjectBoardCatalog,staffAccess,adminAccess,accountSession,readUsers,purchaserAccountId,prepareOrderParts,addOrderStatusNotification,reserveProjectOrderNumber,getNextSubmissionNumber,getProjectDocumentDetails,getProjectOrderer,clearMissingProjectOrderLinks,readAsset:readProjectOrderAsset,readProofs:readProjectProofs});
+installProjectOrders(app,{readProjects,writeProjects,readOrdersForUpdate,writeOrders,readCatalog:readProjectBoardCatalog,staffAccess,adminAccess,accountSession,readUsers,purchaserAccountId,prepareOrderParts,addOrderStatusNotification,reserveProjectOrderNumber,getNextSubmissionNumber,getProjectDocumentDetails,getProjectOrderer,clearMissingProjectOrderLinks,readAsset:readProjectOrderAsset,readProofs:readProjectProofs});
 
 // Ändra produktionsplanering på en redan godkänd order, även manuella ordrar.
 app.put("/api/orders/:id/production-plan", serializeProductionUpdate(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(401).json({ success:false, message:"Obehörig" });
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const index = orders.findIndex(o => String(o.id) === String(req.params.id));
   if (index < 0) return res.status(404).json({ success:false, message:"Ordern hittades inte." });
   const order = orders[index];
@@ -943,7 +1145,7 @@ app.put("/api/orders/:id/production-plan", serializeProductionUpdate(async (req,
   const started = active.some(d => ["paborjad","pausad","klar"].includes(d.status));
   orders[index] = {...order, status:complete ? "klar" : started ? "påbörjad" : "godkänd",
     productionPlan:{year, deliveryDate:input.deliveryDate || "", installationDate:input.installationDate || "", departments:next},updatedAt:new Date().toISOString()};
-  await saveProductionStatus(orders, index, order);
+  await saveProductionStatus(snapshot, index, order);
   return res.json({success:true,order:orders[index]});
 }));
 
@@ -964,13 +1166,12 @@ app.post("/api/orders/manual", asyncRoute(async (req, res) => {
     for(const item of cart)await signArtworkStore.validate(item);
     cart = snapshotProductionFiles(cart, await readCatalog());
     const session = await accountSession(req);
-    const orders = await readOrders();
     const details = normalizeOrderDetails(input);
     const now = new Date().toISOString();
+    const id = crypto.randomUUID();
     const order = {
       accountUserId: session?.id || null,
-      id: crypto.randomUUID(), orderNumber: await getNextOrderNumber(orders),
-      submissionNumber: getNextSubmissionNumber(orders), source: "manual",
+      id, orderNumber: await getNextOrderNumber([],`order:${id}`), source: "manual",
       createdAt: now, approvedAt: now, status: "godkänd",
       cart, orderTotal: Math.round(cart.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100,
       currency: "SEK", orderer: input.orderer || {}, delivery: input.delivery || {},
@@ -978,13 +1179,11 @@ app.post("/api/orders/manual", asyncRoute(async (req, res) => {
     };
     order.createdByAccountId=session?.id || null;
     order.accountUserId=purchaserAccountId(order,await readUsers());
-    const parts=await prepareOrderParts(order,orders);
-    parts.forEach(part=>addOrderStatusNotification({status:null},part));
-    orders.unshift(...parts);
-    await writeOrders(orders);
+    const parts=await addNewOrder(order);
     return res.status(201).json({ success: true, order:parts[0],orders:parts });
   } catch (error) {
-    console.error("Kunde inte skapa intern order:", error);
+    if (error instanceof OrderWriteConflict) throw error;
+    logServerError("Kunde inte skapa intern order:", error);
     return res.status(500).json({ success: false, message: "Kunde inte skapa ordern." });
   }
 }));
@@ -998,8 +1197,12 @@ app.post("/api/orders", asyncRoute(async (req, res) => {
   const session = req.headers.authorization ? await accountSession(req) : null;
   if (req.headers.authorization && !session) return res.status(401).json({ success: false, message: "Logga in igen innan du skickar beställningen." });
   const order = req.body;
-  if (!order || !Array.isArray(order.cart) || order.cart.length === 0) {
+  if (!order || !Array.isArray(order.cart) || order.cart.length === 0 || order.cart.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
     return res.status(400).json({ success: false, message: "Tom beställning" });
+  }
+  const customerEmail = portalOrderEmail(order.orderer);
+  if (!isRjlEmail(customerEmail)) {
+    return res.status(422).json({success:false,message:RJL_EMAIL_ERROR});
   }
   const orderCatalog=await readCatalog();
   if(hasProofOnlyItems(order.cart,orderCatalog))return res.status(403).json({success:false,message:"En artikel i kundkorgen är endast tillgänglig för Projekt & Korrektur och kan inte beställas på beställningssidan."});
@@ -1008,7 +1211,18 @@ app.post("/api/orders", asyncRoute(async (req, res) => {
     if (!order.cart.every(item => guestCanOrder(item, catalog)))
       return res.status(403).json({success:false,message:"Logga in för att beställa övriga artiklar. Utan inloggning kan du beställa namnbrickor, yrkestitelsskyltar och extra magnetfästen."});
   }
-  if(order.cart.every(isBadgeItem)){
+  if (session) {
+    const drawings = await readDrawingLibrary();
+    attachOTBoards(attachElevatorBoards(orderCatalog,drawings),drawings);
+  }
+  let pricedCart;
+  try {
+    pricedCart = snapshotProductionFiles(priceCheckoutCart(order.cart,orderCatalog),orderCatalog);
+  } catch (error) {
+    if (!(error instanceof CheckoutPricingError)) throw error;
+    return res.status(422).json({success:false,message:error.message});
+  }
+  if(pricedCart.every(isBadgeItem)){
     const errors=badgeCheckoutErrors(order.orderer,order.delivery);
     if(Object.keys(errors).length)return res.status(422).json({message:Object.values(errors)[0],fields:errors});
     order.delivery=normalizeBadgeDelivery(order.delivery);
@@ -1017,33 +1231,18 @@ app.post("/api/orders", asyncRoute(async (req, res) => {
   try{pdfFiles=validateAttachments(order.orderer?.pdfAttachments);}
   catch(error){return res.status(400).json({success:false,message:error.message});}
   const {pdfAttachments,...cleanOrderer}=order.orderer||{};
-  const orders = await readOrders();
-  const submissionNumber = getNextSubmissionNumber(orders);
-  console.log("Ny beställning skapas:", submissionNumber);
-  try{for(const item of order.cart)await signArtworkStore.validate(item);}catch(error){return res.status(400).json({message:error.message});}
-  const pricedCart = snapshotProductionFiles((order.cart || []).map((item) => {
-    const quantity = Math.max(1, Number(item?.quantity) || 1);
-    const unitPrice = Math.max(0, Number(item?.unitPrice) || 0);
-    return {
-      ...item,
-      quantity,
-      unitPrice,
-      currency: item?.currency || "SEK",
-      lineTotal: Math.round(unitPrice * quantity * 100) / 100,
-    };
-  }),await readCatalog());
+  try{for(const item of pricedCart)await signArtworkStore.validate(item);}catch(error){return res.status(400).json({message:error.message});}
   const orderTotal = Math.round(pricedCart.reduce((sum, item) => sum + Number(item.lineTotal || 0), 0) * 100) / 100;
   const newOrder = {
     id: crypto.randomUUID(),
     accountUserId: session?.id || null,
-    submissionNumber,
     orderNumber: null,
     createdAt: new Date().toISOString(),
     status: "väntar_godkännande",
     cart: pricedCart,
     orderTotal,
     currency: "SEK",
-    orderer: cleanOrderer,
+    orderer: {...cleanOrderer,purchaserEmail:customerEmail},
     delivery: order.delivery || {},
     orderDetails: normalizeOrderDetails(order),
     // Spara också samma värden på toppnivå så äldre vyer och importer förblir kompatibla.
@@ -1054,51 +1253,41 @@ app.post("/api/orders", asyncRoute(async (req, res) => {
   let parts;
   try{
     newOrder.attachments=await orderAttachmentStore.save(pdfFiles);
-    parts=await prepareOrderParts(newOrder,orders);
-    orders.unshift(...parts);
-    await writeOrders(orders);
+    parts=await addNewOrder(newOrder);
   }catch(error){
-    await orderAttachmentStore.remove(newOrder.attachments||[]);
-    console.error('Kunde inte spara order och bilagor:',error);
+    if (newOrder.attachments?.length) {
+      const current = await readStoredOrders().catch(() => null);
+      if (current && !current.some(order => order.id === newOrder.id)) await orderAttachmentStore.remove(newOrder.attachments);
+    }
+    if (error instanceof OrderWriteConflict) throw error;
+    logServerError('Kunde inte spara order och bilagor:',error);
     return res.status(500).json({success:false,message:'Kunde inte spara beställningen och PDF-bilagorna. Försök igen.'});
   }
 
   if (useDevStorage) return res.json({success:true, order:parts[0], orders:parts});
 
+  const {submissionNumber} = parts[0];
   try {
     const emailClient = new EmailClient(process.env.ACS_CONNECTION_STRING);
-    const customerEmail = order.orderer?.purchaserEmail || order.orderer?.ordererEmail;
-    if (customerEmail) {
-      console.log("Försöker skicka mail till:", customerEmail);
-
-      const productLines = newOrder.cart.map((item, i) => {
-        if (item.productType === "yrkestitelsskyltar") {
-          return `${i + 1}. ${item.badgeName}\n   Text: ${item.title}\n   Antal: ${item.quantity}`;
-        }
-        let line = `${i + 1}. ${item.badgeName}\n   Namn: ${item.name}\n   Titel: ${item.title}`;
-        if (item.titleLine2) line += `\n   Titel rad 2: ${item.titleLine2}`;
-        if (item.orgLine1) line += `\n   Verksamhet: ${item.orgLine1}`;
-        if (item.orgLine2) line += `\n   Verksamhet rad 2: ${item.orgLine2}`;
-        line += `\n   Fäste: ${item.fastening}\n   Extra magnetfästen: ${item.extraMagnets}\n   Antal: ${item.quantity}`;
-        return line;
-      }).join("\n\n");
-
-      const message = await buildOrderConfirmationEmail(parts, { submissionNumber, productLines });
-
-      const poller = await emailClient.beginSend(message);
-      const result = await poller.pollUntilDone({
-        intervalInMs: 5000,
-      });
-      if (result.status === "Succeeded") {
-        console.log("Mail skickat, status:", result.status);
-      } else {
-        console.log("Mail status:", result.status);
+    const productLines = newOrder.cart.map((item, i) => {
+      if (item.productType === "yrkestitelsskyltar") {
+        return `${i + 1}. ${item.badgeName}\n   Text: ${item.title}\n   Antal: ${item.quantity}`;
       }
-    } else {
-      console.log("Ingen e-postadress angiven, hoppar över mail.");
-    }
-  } catch (emailError) {
-    console.error("Fel vid skickning av bekräftelsemail:", emailError);
+      let line = `${i + 1}. ${item.badgeName}\n   Namn: ${item.name}\n   Titel: ${item.title}`;
+      if (item.titleLine2) line += `\n   Titel rad 2: ${item.titleLine2}`;
+      if (item.orgLine1) line += `\n   Verksamhet: ${item.orgLine1}`;
+      if (item.orgLine2) line += `\n   Verksamhet rad 2: ${item.orgLine2}`;
+      line += `\n   Fäste: ${item.fastening}\n   Extra magnetfästen: ${item.extraMagnets}\n   Antal: ${item.quantity}`;
+      return line;
+    }).join("\n\n");
+
+    const message = await buildOrderConfirmationEmail(parts, { submissionNumber, productLines });
+    const poller = await emailClient.beginSend(message);
+    const result = await poller.pollUntilDone({ intervalInMs: 5000 });
+    if (result.status !== 'Succeeded') throw Object.assign(new Error(),{code:'EmailDeliveryFailed'});
+    console.log('Bekräftelsemejl skickat för beställning',submissionNumber);
+  } catch (error) {
+    logServerError(`Kunde inte skicka bekräftelsemejl för beställning ${submissionNumber}:`,error);
   }
 
   return res.json({ success: true, order: parts[0], orders: parts });
@@ -1112,7 +1301,8 @@ app.put("/api/orders/:id", asyncRoute(async (req, res) => {
     return res.status(401).json({ success: false, message: "Obehörig" });
   }
 
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const orderIndex = orders.findIndex((order) => order.id === id);
   if (orderIndex === -1) {
     return res.status(404).json({ success: false, message: "Beställningen hittades inte" });
@@ -1158,7 +1348,7 @@ app.put("/api/orders/:id", asyncRoute(async (req, res) => {
     updatedAt: new Date().toISOString(),
   };
 
-  await writeOrders(orders);
+  await writeOrders(snapshot);
   return res.json({ success: true, order: orders[orderIndex] });
 }));
 
@@ -1169,17 +1359,20 @@ app.delete("/api/orders/:id", asyncRoute(async (req, res) => {
     return res.status(401).json({ success: false, message: "Obehörig" });
   }
   try {
-  const orders = await readOrders();
+  const snapshot = await readOrdersForUpdate();
+  const {orders} = snapshot;
   const filteredOrders = orders.filter((order) => order.id !== id);
   if (filteredOrders.length === orders.length) {
     return res.status(404).json({ success: false, message: "Beställningen hittades inte" });
   }
-  await writeOrders(filteredOrders);
+  await writeOrders(snapshot,filteredOrders);
   const projects = await readProjects();
-  if (clearMissingProjectOrderLinks(projects, filteredOrders)) await writeProjects(projects);
+  const linkedProjects = projects.filter(project => String(project.orderId) === id);
+  if (clearMissingProjectOrderLinks(linkedProjects,filteredOrders)) await writeProjects(projects);
   return res.json({ success: true, message: "Beställningen är borttagen" });
   } catch (error) {
-    console.error("Kunde inte radera beställningen:", error);
+    if (error instanceof OrderWriteConflict) throw error;
+    logServerError("Kunde inte radera beställningen:", error);
     return res.status(500).json({ success: false, message: "Kunde inte slutföra borttagningen. Uppdatera sidan och försök igen." });
   }
 }));
@@ -1188,7 +1381,7 @@ const BADGE_SETTINGS_BLOB = "badge-production-settings.json";
 const readBadgeSettings = () => readBlobJson(BADGE_SETTINGS_BLOB, {});
 const writeBadgeSettings = settings => writeBlobJson(BADGE_SETTINGS_BLOB, settings);
 
-attachBadgeProduction(app,{readOrders,writeOrders,readCatalog,readSettings:readBadgeSettings,writeSettings:writeBadgeSettings,staffAccess:adminAccess,adminAccess,addOrderStatusNotification});
+attachBadgeProduction(app,{readOrders,readOrdersForUpdate,writeOrders,readCatalog,readSettings:readBadgeSettings,writeSettings:writeBadgeSettings,staffAccess:adminAccess,adminAccess,addOrderStatusNotification});
 
 installHangingSignPlotter(app,{readOrders:readOrdersForProduction,readCatalog,staffAccess,blobFor:projectsBlob,directory:__dirname});
 installArticleProduction(app,{adminAccess,staffAccess,blobFor:projectsBlob,directory:__dirname});
@@ -1201,7 +1394,16 @@ app.get("*", (req, res) => {
 });
 
 app.use((error, req, res, next) => {
-  if (res.headersSent || !req.path.startsWith("/api/")) return next(error);
+  if (res.headersSent) {
+    logServerError('Serverfel efter påbörjat svar:',error);
+    return next(new Error('Serverfel efter påbörjat svar.'));
+  }
+  if (!req.path.startsWith('/api/')) {
+    logServerError('Kunde inte visa sidan:',error);
+    const status = Number(error.status || error.statusCode);
+    return res.sendStatus(Number.isInteger(status) && status >= 400 && status < 600 ? status : 500);
+  }
+  if (error instanceof OrderWriteConflict) return res.status(409).json({success:false,message:error.message});
   const status = Number(error.status || error.statusCode);
   if (status >= 400 && status < 500 && error.type === "entity.parse.failed") {
     return res.status(status).json({message:"Begäran innehåller ogiltig JSON."});
@@ -1209,7 +1411,7 @@ app.use((error, req, res, next) => {
   if (error.type === "entity.too.large") {
     return res.status(413).json({message:"Begäran är för stor."});
   }
-  console.error("API-fel:", error.code || error.name);
+  logServerError("API-fel:", error);
   return res.status(503).json({message:"Tjänsten kunde inte läsa eller spara uppgifterna. Försök igen."});
 });
 
@@ -1227,10 +1429,10 @@ async function createInitialAdmin() {
   const password = useDevStorage ? crypto.randomBytes(15).toString("base64url") : process.env.INITIAL_ADMIN_PASSWORD;
   if (!email && !password) return;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "") || !password || password.length < 12 || password.length > 128) {
-    throw new Error("För första administratören krävs en giltig e-postadress och ett lösenord på 12–128 tecken.");
+    throw Object.assign(new Error('Ogiltiga inställningar för första administratören.'),{code:'InvalidInitialAdminSettings'});
   }
   const user = {id:crypto.randomUUID(),email,firstName:"Admin",lastName:"",role:"admin",status:"approved",
-    passwordHash:hashPassword(password),createdAt:new Date().toISOString()};
+    passwordHash:await hashPassword(password),createdAt:new Date().toISOString()};
   const users = [...existing,user];
   try {
     await (blob||await projectsBlob("users.json")).uploadData(Buffer.from(JSON.stringify(users)), {
@@ -1264,6 +1466,6 @@ async function startServer() {
 }
 
 startServer().catch(error => {
-  console.error("Servern kunde inte starta:", error.code || error.message);
+  logServerError("Servern kunde inte starta:", error);
   process.exitCode = 1;
 });

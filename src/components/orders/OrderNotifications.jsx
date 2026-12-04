@@ -11,7 +11,7 @@ export const orderStatusLabel = status => ({
 }[status] || status || "Ny");
 const dateTime = value => new Date(value).toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" });
 
-export default function OrderNotifications({ session, onOrdersUpdated, onOpenProject }) {
+export default function OrderNotifications({ session, onOrdersUpdated, onOpenProject, onSessionExpired }) {
   const [notifications, setNotifications] = useState([]);
   const [orders, setOrders] = useState([]);
   const [open, setOpen] = useState(false);
@@ -40,6 +40,10 @@ export default function OrderNotifications({ session, onOrdersUpdated, onOpenPro
       controller = new AbortController();
       try {
         const response = await fetch("/api/account/notifications", { headers: { Authorization: `Bearer ${session.token}` }, signal: controller.signal, cache: "no-store" });
+        if (response.status === 401 && onSessionExpired) {
+          if (!disposed) onSessionExpired(session.token);
+          return;
+        }
         if (response.status === 404) throw new Error("Notisfunktionen saknas på servern. Stoppa appen med Ctrl+C och starta om med npm run dev. Logga sedan in igen.");
         if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "Logga in igen för att hämta dina notiser." : `Kunde inte uppdatera notiser (serverfel ${response.status}). Försök igen.`);
         let data;
@@ -60,7 +64,7 @@ export default function OrderNotifications({ session, onOrdersUpdated, onOpenPro
     window.addEventListener("focus", poll);
     document.addEventListener("visibilitychange", poll);
     return () => { disposed = true; controller?.abort(); window.clearInterval(interval); window.removeEventListener("focus", poll); document.removeEventListener("visibilitychange", poll); };
-  }, [session.token, onOrdersUpdated, refresh]);
+  }, [session.token, onOrdersUpdated, onSessionExpired, refresh]);
   useEffect(() => {
     const requests = readRequests.current;
     return () => requests.forEach(controller => controller.abort());

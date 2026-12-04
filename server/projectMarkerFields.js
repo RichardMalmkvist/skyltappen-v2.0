@@ -1,4 +1,5 @@
 const {validateProjectConfiguration}=require('../src/data/hangingStack');
+const {logServerError}=require('./serverLog');
 const markerText = (value, limit = 500) => String(value ?? "").slice(0, limit);
 function markerFields(body, existing = {}) {
   const next = { ...existing };
@@ -46,6 +47,6 @@ function createUpdateMarkerHandler({adminAccess,readProjects,writeProjects}){ret
     project.updatedAt = new Date().toISOString();
     await writeProjects(projects);
     return res.json({ marker, drawing });
-  } catch (e) { console.error(e); return res.status(400).json({ message: e.message || "Kunde inte uppdatera markeringen." }); }
+  } catch (e) { logServerError('Kunde inte uppdatera markeringen:',e); return res.status(400).json({ message: e.message || "Kunde inte uppdatera markeringen." }); }
 };}
 module.exports={markerFields,createUpdateMarkerHandler};

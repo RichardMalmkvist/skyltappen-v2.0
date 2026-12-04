@@ -68,16 +68,18 @@ import { fetchCatalog, setCatalogAccessToken, getCatalogSnapshot } from "./data/
 
 export default function App() {
   const [notificationSession, setNotificationSession] = useState(null);
+  const [expiredSessionToken, setExpiredSessionToken] = useState(null);
   const [accountOrderUpdate, setAccountOrderUpdate] = useState(null);
   const [projectTarget,setProjectTarget]=useState(null);
   return <>
-    <AppContent onNotificationSession={setNotificationSession} accountOrderUpdate={accountOrderUpdate} projectTarget={projectTarget}/>
-    {notificationSession && <OrderNotifications key={notificationSession.token} session={notificationSession} onOrdersUpdated={setAccountOrderUpdate} onOpenProject={(id,proofId)=>setProjectTarget({id,proofId,at:Date.now(),token:notificationSession.token})}/>}
+    <AppContent onNotificationSession={setNotificationSession} accountOrderUpdate={accountOrderUpdate} projectTarget={projectTarget} expiredSessionToken={expiredSessionToken}/>
+    {notificationSession && <OrderNotifications key={notificationSession.token} session={notificationSession} onOrdersUpdated={setAccountOrderUpdate} onSessionExpired={setExpiredSessionToken} onOpenProject={(id,proofId)=>setProjectTarget({id,proofId,at:Date.now(),token:notificationSession.token})}/>}
   </>;
 }
 
-function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }) {
-  const [step, setStep] = useState("landing");
+function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget, expiredSessionToken }) {
+  const [step, setStep] = useState(() => new URLSearchParams(window.location.hash.slice(1)).has('bekrafta-epost') ? 'adminLogin' : 'landing');
+  const [loginNotice,setLoginNotice] = useState('');
   const [loginArrival, setLoginArrival] = useState(false);
   useEffect(() => {
     if (!loginArrival) return;
@@ -212,12 +214,12 @@ function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }
     setProductForm(getEmptyProductForm());
   }
 
-  function clearSelectedProduct() {
+  const clearSelectedProduct = useCallback(() => {
     setFeaturedDirectProductId(null);
     setSelectedProductType(null);
     setSelectedBadge(null);
     setOpenedFromAutoCategory(false);
-  }
+  },[]);
 
   function goToLandingFromLogo() {
     setSelectedCategory(null);
@@ -349,6 +351,7 @@ function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }
   }
 
   async function handleAccountLogin(user, token) {
+    setLoginNotice('');
     setCatalogAccessToken(token);
     await refreshCatalog(token);
     setAccountUser(user);
@@ -369,7 +372,7 @@ function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }
     scrollToTop();
   }
 
-  function logoutAccount() {
+  const clearAccountSession = useCallback((expired = false) => {
     setCatalogAccessToken("");
     setCart(previous => previous.filter(item => guestCanOrder(item, getCatalogSnapshot())));
     setShowOrderSummary(false);
@@ -377,14 +380,24 @@ function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }
     clearSelectedProduct();
     setCatalogVersion(version => version + 1);
     refreshCatalog("");
-    if (accountToken) fetch("/api/account/logout", { method: "POST", headers: { Authorization: `Bearer ${accountToken}` } }).catch(() => {});
     setAccountUser(null);
     setAccountToken("");
     setAdminPassword("");
     setIsAdminLoggedIn(false);
     setOrders([]);
     setMyOrders([]);
-    setStep("landing");
+    setSelectedOrder(null);
+    setLoginNotice(expired ? 'Din session har avslutats. Logga in igen.' : '');
+    setStep(expired ? 'adminLogin' : 'landing');
+  },[clearSelectedProduct,refreshCatalog]);
+
+  useEffect(() => {
+    if (accountToken && expiredSessionToken === accountToken) clearAccountSession(true);
+  },[accountToken,expiredSessionToken,clearAccountSession]);
+
+  function logoutAccount() {
+    if (accountToken) fetch("/api/account/logout", { method: "POST", headers: { Authorization: `Bearer ${accountToken}` } }).catch(() => {});
+    clearAccountSession();
   }
 
   async function fetchOrders(passwordToUse = adminPassword) {
@@ -729,6 +742,7 @@ function AppContent({ onNotificationSession, accountOrderUpdate, projectTarget }
   if (step === "adminLogin") {
     return (
       <AdminLoginPage
+        initialMessage={loginNotice}
         getHeaderProps={getHeaderProps}
         goBackToLanding={goBackToLanding}
         backButtonStyle={backButtonStyle}
