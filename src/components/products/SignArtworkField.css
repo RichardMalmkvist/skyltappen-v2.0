@@ -1,0 +1,20 @@
+.jsf-sign-artwork{padding:16px 0;margin:0 0 18px;border-bottom:1px solid #e7e7e7}
+.jsf-sign-artwork-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.jsf-sign-artwork-info{min-width:0;font-size:12px;overflow-wrap:anywhere}
+.jsf-sign-artwork small{display:block;margin-top:3px;color:#77716a;font-size:11px}
+.jsf-sign-artwork-actions{display:flex;flex:none;gap:6px}
+.jsf-sign-artwork-actions button{border:1px solid #dedede;border-radius:5px;background:#fff;padding:9px 12px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
+.jsf-sign-artwork-actions button:hover:not(:disabled){background:#f6f5f4}
+.jsf-sign-artwork-cut{display:flex;align-items:center;gap:8px;margin-top:4px}
+.jsf-sign-artwork-cut .jsf-option-row{grid-template-columns:minmax(0,auto) auto;min-height:30px;gap:10px}
+.jsf-sign-artwork .jsf-sign-artwork-cut input.jsf-sign-artwork-color{
+  flex:none;width:32px;max-width:32px;height:24px;min-height:24px!important;
+  padding:2px!important;border:1px solid #dedede;border-radius:3px;cursor:pointer;
+}
+.jsf-sign-fields .jsf-sign-artwork{padding:0 0 8px;margin:0}
+.jsf-sign-fields .jsf-sign-artwork-actions button{padding:5px 8px}
+.jsf-sign-artwork[data-drag-over]{outline:1px dashed #777;outline-offset:5px}
+.jsf-sign-artwork p{margin:6px 0 0;font-size:12px;color:#a43d35}
+@media (max-width:400px){
+  .jsf-sign-artwork-row{flex-wrap:wrap}
+}
