@@ -31,3 +31,9 @@
   .jsf-calm-sign-editor .jsf-sign-fields :is(input,select,textarea) {font-size:16px!important}
   .jsf-calm-sign-editor button {min-height:44px}
 }
+.jsf-project-sign-readonly {min-width:0}
+.jsf-project-sign-readonly fieldset {border:0;margin:0;padding:14px 0 0;min-width:0;display:grid;gap:12px}
+.jsf-project-sign-readonly fieldset .jsf-editor-tabs {display:none}
+.jsf-project-sign-readonly dl {margin:10px 0 0}
+.jsf-project-sign-readonly dl > div {display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1.4fr);gap:12px;padding:10px 0;border-bottom:1px solid #e8e8e8;font-size:13px}
+.jsf-project-sign-readonly dd {margin:0;overflow-wrap:anywhere}
