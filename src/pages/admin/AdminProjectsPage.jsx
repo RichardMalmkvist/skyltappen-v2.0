@@ -15,7 +15,7 @@ import ProjectApprovalPanel from "../../components/projects/ProjectApprovalPanel
 import ProjectProofModal from "../../components/projects/ProjectProofModal";
 import ProjectDrawingPlanner from "./ProjectDrawingPlanner";
 import "./ProjectWorkspace.css";
-import {projectBelongsToUser,projectMatchesPurchaser,projectPurchaserOptions} from "../../data/projectPurchasers";
+import {projectMatchesPurchaser,projectPurchaserOptions} from "../../data/projectPurchasers";
 
 const EMPTY = { purchaserName:"",purchaserEmail:"",purchaserPhone:"", name:"",customer:"",contact:"",phone:"",email:"",accountNumber:"",customerReference:"",projectCode:"",managementObject:"",targetPoint:"",property:"",building:"",floor:"",room:"",priority:"planeringsbar",requestedCompletionDate:"",requestedExecutionNote:"",responsible:"",notes:"",status:"Planering" };
 const STATUS = ["Planering", "Pågående", "Pausat", "Avslutat"];
@@ -70,7 +70,7 @@ export default function AdminProjectsPage({ adminPassword, initialProjectId, ini
   }
   const headers = { "x-admin-password": adminPassword };
   const selected = projects.find(p => p.id === selectedId);
-  const canEditExistingSigns = Boolean(nav.role === 'bestallare' && selected && projectBelongsToUser(selected,nav.user));
+  const canEditExistingSigns = nav.role === 'bestallare';
 
   const load = useCallback(async () => {
     setLoading(true);

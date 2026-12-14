@@ -20,6 +20,12 @@ const choices={left:'Vänster',right:'Höger',center:'Centrerad',none:'Ingen',up
 const derived=new Set(['articleId','updatedAt','buyerEditedAt','unitPrice','price','format','areaM2','lineTotal','pricingMode','decorStyle','areaRate','otBoardEdited','elevatorBoardEdited']);
 const comparable=value=>value==null||value===''||value===false||Array.isArray(value)&&value.length===0?null:value;
 const record=value=>Boolean(value&&typeof value==='object'&&!Array.isArray(value));
+const positionFields=['page','x','y','unplaced'];
+const percentage=new Intl.NumberFormat('sv-SE',{style:'percent',maximumFractionDigits:2});
+function drawingPosition(sign) {
+  if(sign.unplaced||!sign.page||![sign.x,sign.y].every(Number.isFinite))return 'Utan placering';
+  return `Sida ${sign.page} · ${percentage.format(sign.x)} från vänster · ${percentage.format(sign.y)} uppifrån`;
+}
 
 function display(value,key) {
   if(value==null||value==='')return '–';
@@ -34,7 +40,7 @@ function buyerSignChanges(before,after) {
   function compare(oldValue,newValue,path=[]) {
     if(isDeepStrictEqual(comparable(oldValue),comparable(newValue)))return;
     const key=path.at(-1)||'';
-    if(derived.has(key))return;
+    if(derived.has(key)||path.length===1&&positionFields.includes(key))return;
     if(/symbol|hanging(?:target|use)/i.test(key)){
       categories.add(/target/i.test(key)?'Målpunkter':'Symboler');
       return;
@@ -57,6 +63,10 @@ function buyerSignChanges(before,after) {
     if(change.before!==change.after&&!changes.some(item=>isDeepStrictEqual(item,change)))changes.push(change);
   }
   compare(before,after);
+  if(positionFields.some(key=>before[key]!==after[key])){
+    const oldPosition=drawingPosition(before),newPosition=drawingPosition(after);
+    if(oldPosition!==newPosition)changes.push({label:'Placering på ritningen',before:oldPosition,after:newPosition});
+  }
   return [...changes,...Array.from(categories,label=>({label}))];
 }
 

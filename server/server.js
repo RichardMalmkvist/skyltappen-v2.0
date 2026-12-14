@@ -21,7 +21,6 @@ const {installArticleProduction,snapshotProductionFiles}=require('./articleProdu
 const {installDibondSymbols}=require('./dibondSymbols');
 const {validateAttachments,createOrderAttachments}=require('./orderAttachments');
 const {purchaserEmail,orderBelongsToUser,purchaserAccountId,getOrderOwner}=require('../src/data/orderOwnership');
-const {projectBelongsToUser}=require('../src/data/projectPurchasers');
 const {withoutBuyerSignHistory}=require('./projectSignChanges');
 const {installDoorAccessories}=require('../src/data/doorAccessories');
 const {installHangingTextAccessories}=require('../src/data/hangingTextAccessories');
@@ -44,7 +43,7 @@ const {isBadgeOrder,isBadgeItem,splitBadgeOrder,normalizeBadgeDelivery,badgeChec
 const {attachBadgeProduction}=require('./badgeProduction');
 const {attachOTBoards} = require("./otBoards");
 const {priceCheckoutCart,CheckoutPricingError} = require("./checkoutPricing");
-const {canRead} = require("../src/data/permissions");
+const {canRead,canOpenPage} = require("../src/data/permissions");
 const {installHomepageNotice} = require("./homepageNotice");
 const {normalizeHomepageImages} = require("./homepageImages");
 const express = require("express");
@@ -820,13 +819,19 @@ function clearMissingProjectOrderLinks(projects, orders) {
   }
   return changed;
 }
+// Buyer edits and the project list share the same project visibility policy.
+function canViewProject(account, project) {
+  return Boolean(project && canOpenPage(account?.role, 'projects'));
+}
 app.get("/api/projects", asyncRoute(async (req, res) => {
-  if (!(await readAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
+  const account=await accountSession(req);
+  if (!canOpenPage(account?.role,'projects')) return res.status(403).json({ message: "Åtkomst nekad." });
   try {
     const projects = await readProjects();
     if (clearMissingProjectOrderLinks(projects, await readOrders())) await writeProjects(projects);
     const reservations=await orderNumbers.reservations();
-    res.set("Cache-Control","no-store").json({ projects:projects.map(project=>({...withoutBuyerSignHistory(project),reservedOrderNumber:reservations[`project:${project.id}`]||project.orderNumber||null})), folders:await projectFolders.readFolders() });
+    const visibleProjects=projects.filter(project=>canViewProject(account,project));
+    res.set("Cache-Control","no-store").json({ projects:visibleProjects.map(project=>({...withoutBuyerSignHistory(project),reservedOrderNumber:reservations[`project:${project.id}`]||project.orderNumber||null})), folders:await projectFolders.readFolders() });
   }
   catch (e) { logServerError('Kunde inte läsa projekt:',e); res.status(500).json({ message: "Kunde inte läsa projekt." }); }
 }));
@@ -918,11 +923,21 @@ const {markerFields,createUpdateMarkerHandler}=require('./projectMarkerFields');
 const {installProjectSigns}=require('./projectSigns');
 installProjectSigns(app,{
   readProjects,writeProjects,readCatalog,readAccess,adminAccess,markerFields,blobFor:projectsBlob,directory:__dirname,
-  buyerAccess:async(req,project)=>{
+  readDrawingPageCount:async(project,drawing)=>{
+    const blob=await projectsBlob(`project-pdfs/${project.id}/${drawing.fileName}`);
+    const bytes=await blob.downloadToBuffer();
+    const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task=getDocument({data:new Uint8Array(bytes),disableFontFace:true,useSystemFonts:false,isEvalSupported:false});
+    try { return (await task.promise).numPages; }
+    finally { await task.destroy(); }
+  },
+  buyerEditor:async(req,project)=>{
     const session=await accountSession(req);
-    if(session?.role!=='bestallare')return false;
-    const user=(await readUsers()).find(user=>user.id===session.id&&user.status==='approved');
-    return Boolean(user&&projectBelongsToUser(project,user));
+    if(session?.role!=='bestallare'||!canViewProject(session,project))return null;
+    const user=(await readUsers()).find(user=>user.id===session.id&&user.status==='approved'&&user.role==='bestallare');
+    if(!user)return null;
+    const name=[user.firstName,user.lastName].filter(Boolean).join(' ').trim()||user.email||'Beställare';
+    return {id:user.id,name};
   }
 });
 

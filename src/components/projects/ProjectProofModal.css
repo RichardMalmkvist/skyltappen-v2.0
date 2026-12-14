@@ -44,10 +44,16 @@
 .proof-viewport .proof-pages{zoom:var(--proof-zoom,1)}
 .project-proof-overlay[data-exporting] .proof-pages{zoom:1}
 .proof-sign-editor{width:min(1100px,calc(100% - 24px));flex:none}
-.proof-sign-editor-preview,.proof-sign-editor-artwork{overflow:hidden}
-.proof-sign-editor-artwork{isolation:isolate}
+.proof-sign-editor-grid{grid-template-areas:"preview form";align-items:start}
+.proof-sign-editor-preview{grid-area:preview;overflow:hidden}
+.proof-sign-editor-artwork{width:100%;overflow:hidden;contain:strict}
 .proof-sign-editor-artwork .jsf-fitted-preview{height:100%;width:100%;min-height:0;max-height:none}
 .proof-sign-editor-artwork img{display:block;max-width:100%;max-height:100%;object-fit:contain}
+.proof-sign-editor-artwork>.proof-frozen-artwork{width:100%;height:100%}
+.proof-sign-editor-form{grid-area:form;position:relative;z-index:1}
+@media(max-width:900px){
+ .proof-sign-editor-grid{grid-template-columns:minmax(0,1fr);grid-template-areas:"form" "preview"}
+}
 @media print{
  body.jsf-print-project-proof .project-proof-overlay{display:block}
  body.jsf-print-project-proof .proof-zoom{display:none!important}

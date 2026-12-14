@@ -36,7 +36,10 @@ export default function ProjectSignChangeHistory({projectId,signKey,lastEditedAt
             ? <>Ändrad av beställare <time dateTime={result.lastEditedAt}>{dateFormat.format(new Date(result.lastEditedAt))}</time>. Den sparningen saknar fältvis historik.</>
             : 'Inga sparade beställarändringar.'}</p>
           : <ol className="project-sign-change-events">{result.entries.map(entry=><li key={entry.at}>
-            <time dateTime={entry.at}>{dateFormat.format(new Date(entry.at))}</time>
+            <div className="project-sign-change-meta">
+              <strong>{entry.author?.name||'Beställare utan sparat namn'}</strong>
+              <time dateTime={entry.at}>{dateFormat.format(new Date(entry.at))}</time>
+            </div>
             {entry.changes.length===0?<p>Den sparningen saknar fältvis historik.</p>:<ul>{entry.changes.map((change,index)=><li key={index}>
               <strong>{change.label}</strong>
               {change.before!==undefined&&<dl>

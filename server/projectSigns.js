@@ -121,7 +121,7 @@ function buyerConfiguration(input, existing = {}, editableStack = true) {
   return next;
 }
 
-function installProjectSigns(app, {readProjects, writeProjects, readCatalog, readAccess, adminAccess, buyerAccess, markerFields, ...storage}) {
+function installProjectSigns(app, {readProjects, writeProjects, readCatalog, readAccess, adminAccess, buyerEditor, markerFields, readDrawingPageCount, ...storage}) {
   const store = createArticleProductionStore(storage);
   const fileStore = createProjectSignFileStore(storage);
   const saveProduction = input => /^data:application\/pdf;/i.test(String(input?.dataUrl)) ? fileStore.save(input,true) : store.save(input);
@@ -146,14 +146,28 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
     await locked(async () => {
       const projects = await readProjects();
       const project = projectFrom(projects, req.params.id);
-      if (!await buyerAccess?.(req, project)) problem(403, 'Du kan bara ändra skyltar i projekt där du är tilldelad beställare.');
-      const {sign, collection} = findSign(project, req.params.signId);
+      const author=await buyerEditor?.(req,project);
+      if (!author) problem(403, 'Bara godkända beställare kan ändra skyltar i projekt de har tillgång till.');
+      const {sign, collection, drawing} = findSign(project, req.params.signId);
       const body = req.body || {};
       if (!Object.hasOwn(body, 'expectedUpdatedAt') || body.expectedUpdatedAt !== (sign.updatedAt || null)) {
         problem(409, 'Skylten har ändrats. Öppna den igen för att hämta de senaste uppgifterna.');
       }
       const details = pickFields(body, `name description material notes quantity${sign.kind === 'svg' ? ' widthMm heightMm' : ''}`);
       let next = signDetails(details, sign, {custom: sign.kind === 'svg'});
+      if (Object.hasOwn(body,'placement')) {
+        const {x,y,page}=body.placement||{};
+        if (!drawing) problem(400,'Skylten hör inte till en ritning.');
+        if (![x,y,page].every(Number.isFinite)) problem(400,'Välj en giltig placering på ritningen.');
+        try { next=markerFields({x,y,page,unplaced:false},next); }
+        catch(error) { problem(400,error.message); }
+        if (page!==sign.page || sign.unplaced) {
+          let pageCount;
+          try { pageCount=await readDrawingPageCount(project,drawing); }
+          catch { problem(400,'Kunde inte kontrollera sidnumret i ritningen.'); }
+          if (!Number.isSafeInteger(pageCount)||page>pageCount) problem(400,'Sidan finns inte i ritningen.');
+        }
+      }
       if (sign.kind !== 'svg' && body.configuration) {
         const fields = pickFields(body, 'text symbols');
         fields.configuration = buyerConfiguration(body.configuration, sign.configuration);
@@ -173,7 +187,7 @@ function installProjectSigns(app, {readProjects, writeProjects, readCatalog, rea
       next.updatedAt = next.buyerEditedAt = project.updatedAt = now;
       const savedHistory=project.buyerSignHistory?.[sign.id];
       const history=Array.isArray(savedHistory)?savedHistory:sign.buyerEditedAt?[{at:sign.buyerEditedAt,changes:[]}]:[];
-      project.buyerSignHistory={...project.buyerSignHistory,[sign.id]:[{at:now,changes},...history]};
+      project.buyerSignHistory={...project.buyerSignHistory,[sign.id]:[{at:now,author,changes},...history]};
       collection[collection.indexOf(sign)] = next;
       await writeProjects(projects);
       return res.json({sign: next, project:withoutBuyerSignHistory(project)});

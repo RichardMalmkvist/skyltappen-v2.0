@@ -8,11 +8,12 @@ const original=source=>({name:'Corel-skylt.svg',dataUrl:'data:image/svg+xml;base
 const catalog={articles:[{id:'a',articleNumber:'0602',name:'Skylt',price:100,fields:{customText:true}}]};
 async function fixture(run){
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'jsf-project-signs-')),dataFile=path.join(directory,'projects.json');
- const originalProject={id:'p',number:'PRJ-1',name:'Entren',orderId:'historical-order',drawings:[{id:'d',name:'Plan 1',fileName:'existing.pdf',markers:[{id:'m',articleId:'a',position:'S001',quantity:1,text:'Old',configuration:{customText:'Old'},x:.3,y:.7,page:2}]}]};
+ const originalProject={id:'p',number:'PRJ-1',name:'Entren',purchaserAccountId:'bestallare',orderId:'historical-order',drawings:[{id:'d',name:'Plan 1',fileName:'existing.pdf',markers:[{id:'m',articleId:'a',position:'S001',quantity:1,text:'Old',configuration:{customText:'Old'},x:.3,y:.7,page:2}]}]};
  await fs.writeFile(dataFile,JSON.stringify([originalProject]));
  const readProjects=async()=>JSON.parse(await fs.readFile(dataFile,'utf8')),writeProjects=async data=>fs.writeFile(dataFile,JSON.stringify(data));
  const app=express();app.use(express.json({limit:'8mb'}));
- const service=installProjectSigns(app,{directory,readProjects,writeProjects,readCatalog:async()=>catalog,markerFields,readAccess:async req=>['admin','personal','bestallare','other-buyer'].includes(req.headers.role),adminAccess:async req=>req.headers.role==='admin',buyerAccess:async req=>req.headers.role==='bestallare'});
+ const buyers={bestallare:{id:'bestallare',name:'Anna Andersson'},'other-buyer':{id:'other-buyer',name:'Erik Eriksson'}};
+ const service=installProjectSigns(app,{directory,readProjects,writeProjects,readCatalog:async()=>catalog,markerFields,readDrawingPageCount:async()=>3,readAccess:async req=>['admin','personal',...Object.keys(buyers)].includes(req.headers.role),adminAccess:async req=>req.headers.role==='admin',buyerEditor:async req=>buyers[req.headers.role]||null});
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base='http://127.0.0.1:'+server.address().port;
  async function api(method,route,body,role='admin'){
   const response=await fetch(base+route,{method,headers:{role,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
@@ -20,13 +21,36 @@ async function fixture(run){
  }
  try{await run({api,service,readProjects,directory,originalProject,writeProjects});}finally{await new Promise(resolve=>server.close(resolve));assert.ok(path.resolve(directory).startsWith(path.join(os.tmpdir(),'jsf-project-signs-')));await fs.rm(directory,{recursive:true,force:true});}
 }
+test('a buyer outside the project assignment can move a marker and admin sees who moved it',()=>fixture(async({api,readProjects})=>{
+ const route='/api/projects/p/signs/drawing%3Ad%3Am/buyer-edit';
+ const move={expectedUpdatedAt:null,placement:{page:3,x:.6,y:.4}};
+ for(const role of ['none','personal'])assert.equal((await api('PATCH',route,move,role)).status,403);
+ for(const placement of [{page:4,x:.6,y:.4},{page:2,x:1.5,y:.4},{page:2,x:null,y:.4},{page:2.5,x:.3,y:.4}]){
+  assert.equal((await api('PATCH',route,{...move,placement},'bestallare')).status,400);
+ }
+ const response=await api('PATCH',route,{...move,author:{id:'bestallare',name:'Fel namn'}},'other-buyer');
+ assert.equal(response.status,200);
+ const [project]=await readProjects(),[sign]=project.drawings[0].markers;
+ assert.equal(project.purchaserAccountId,'bestallare');
+ assert.deepEqual({page:sign.page,x:sign.x,y:sign.y},{page:3,x:.6,y:.4});
+ assert.equal(sign.text,'Old');
+ assert.equal(sign.buyerEditedAt,response.data.sign.buyerEditedAt);
+ assert.equal(project.updatedAt,sign.buyerEditedAt);
+ assert.equal((await api('PATCH',route,move,'bestallare')).status,409);
+ const audit=(await api('GET','/api/projects/p/signs/drawing%3Ad%3Am/changes')).data.entries[0];
+ assert.equal(audit.at,sign.buyerEditedAt);
+ assert.deepEqual(audit.author,{id:'other-buyer',name:'Erik Eriksson'});
+ assert.equal(audit.changes[0].label,'Placering på ritningen');
+ assert.match(audit.changes[0].before,/Sida 2 · 30\s% från vänster · 70\s% uppifrån/);
+ assert.match(audit.changes[0].after,/Sida 3 · 60\s% från vänster · 40\s% uppifrån/);
+}));
 test('assigned buyer edits an existing marker in place and preserves its order and production data',()=>fixture(async({api,readProjects})=>{
  const route='/api/projects/p/signs/drawing%3Ad%3Am/buyer-edit';
  const body={expectedUpdatedAt:null,text:'Ny skylttext',articleId:'missing',price:1,x:.9,configuration:{
   customText:'Ny skylttext',dibondSign:{widthMm:650,heightMm:700,lines:[{text:'Ny skylttext'}],uploadedArtwork:{id:'client-file'}},
   projectProductionArtwork:{id:'client-file'}
  }};
- for(const role of ['none','personal','other-buyer'])assert.equal((await api('PATCH',route,body,role)).status,403);
+ for(const role of ['none','personal'])assert.equal((await api('PATCH',route,body,role)).status,403);
  const response=await api('PATCH',route,body,'bestallare');
  assert.equal(response.status,200);
  const [project]=await readProjects(),[sign]=project.drawings[0].markers;
@@ -46,13 +70,15 @@ test('assigned buyer edits an existing marker in place and preserves its order a
  for(const role of ['bestallare','personal','none'])assert.equal((await api('GET',changesRoute,null,role)).status,403);
  const entry=(await api('GET',changesRoute)).data.entries[0];
  assert.equal(entry.at,sign.buyerEditedAt);
+ assert.deepEqual(entry.author,{id:'bestallare',name:'Anna Andersson'});
  assert.deepEqual(entry.changes.find(change=>change.label==='Skylttext'),{label:'Skylttext',before:'Old',after:'Ny skylttext'});
  assert.ok(entry.changes.some(change=>change.label==='Bredd'&&change.after==='650 mm'));
  assert.equal((await api('PATCH',route,body,'bestallare')).status,409);
- const again=await api('PATCH',route,{expectedUpdatedAt:sign.updatedAt,notes:'Monteras på väggen'},'bestallare');
+ const again=await api('PATCH',route,{expectedUpdatedAt:sign.updatedAt,notes:'Monteras på väggen'},'other-buyer');
  assert.equal(again.status,200);
  const entries=(await api('GET',changesRoute)).data.entries;
  assert.equal(entries.length,2);
+ assert.deepEqual(entries[0].author,{id:'other-buyer',name:'Erik Eriksson'});
  assert.deepEqual(entries[0].changes,[{label:'Anteckningar',before:'–',after:'Monteras på väggen'}]);
  assert.deepEqual(entries[1],entry);
 }));

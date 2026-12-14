@@ -131,6 +131,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   const [pendingLocation, setPendingLocation] = useState(null);
   const [renderedPage, setRenderedPage] = useState(0);
   const [placing, setPlacing] = useState(false);
+  const [moveTarget,setMoveTarget]=useState(null);
   const [duplicateSource,setDuplicateSource]=useState(null);
   const [busy, setBusy] = useState(false);
   const [copyToLibrary,setCopyToLibrary]=useState(false);
@@ -329,6 +330,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   const selectedMarker = markers.find(m => m.id === selected);
   const buyerEdit = Boolean(readOnly && canEditExistingSigns && selectedMarker && !registerMode);
   const editorReadOnly = readOnly && !buyerEdit;
+  const buyerCanMove = readOnly && canEditExistingSigns && !registerMode && !signOnly;
   const categories = Array.isArray(catalog?.categories) ? catalog.categories : [];
   const chosenArticle = articles.find(a => String(a.id) === String(draft.articleId));
   const availableArticles = articles.filter(a => !categoryId || String(a.categoryId) === String(categoryId));
@@ -449,6 +451,7 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) };
   }
   function selectMarker(marker) {
+    if(moveTarget)return;
     if(marker.kind==='svg'&&!registerMode){setSelected(marker.id);setPlacing(false);setModalOpen(false);setCorelEditor({...marker,key:`drawing:${drawing.id}:${marker.id}`});return;}
     setSelected(marker.id); setPlacing(false);
     setDraft({ articleId: marker.articleId || "", text: marker.text || "", symbols: marker.symbols || "", quantity: marker.quantity || 1, notes: marker.notes || "", checkedAt: marker.checkedAt || "", unplaced:marker.unplaced===true });
@@ -466,7 +469,15 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     setCorelEditor(null);
     setError("");setModalOpen(false);setSelected(null);setMarkerSearch("");setVisibleGroups(null);setPlacing(true);
   }
-  function cancelPlacement(){setPlacing(false);setDuplicateSource(null);}
+  function cancelPlacement(){setPlacing(false);setDuplicateSource(null);setMoveTarget(null);}
+  function startMove(marker){
+    if(!buyerCanMove||busy||dragged)return;
+    locateMarker(marker);
+    setSelected(marker.id);
+    setError('');
+    setMoveTarget(marker);
+    setPlacing(true);
+  }
   useEffect(()=>{
     if(!placing)return undefined;
     const escape=event=>{if(event.key==="Escape")cancelPlacement();};
@@ -475,8 +486,17 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   },[placing]);
   function clickStage(event) {
     if (Date.now() - lastTouchMoveRef.current < 350) return;
-    if (readOnly || !placing || event.target.closest(".jsf-marker")) return;
+    if (!placing || busy || event.target.closest(".jsf-marker")) return;
     const coords = coordinate(event);
+    if(moveTarget){
+      if(buyerCanMove&&pdfReady&&renderedPage===page){
+        const marker=moveTarget;
+        cancelPlacement();
+        void saveBuyerPlacement(marker,{...coords,page});
+      }
+      return;
+    }
+    if(readOnly)return;
     setSelected("new"); setPlacing(false);
     if(duplicateSource){
       const copy=duplicateSource;
@@ -491,6 +511,28 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
   }
   async function placedCorel(data){const updated=(data.project?.drawings||[]).find(d=>d.id===drawing.id);if(updated)setMarkers(updated.markers||[]);setSelected(data.sign?.id||null);setModalOpen(false);await onSaved();}
   async function placeCorel(sign,placement={drawingId:drawing.id,page:draft.page,x:draft.x,y:draft.y},duplicate=false){setBusy(true);setError('');try{const key=sign.key||(duplicate&&markers.some(marker=>marker.id===sign.id)?`drawing:${drawing.id}:${sign.id}`:sign.id);const response=await fetch('/api/projects/'+encodeURIComponent(project.id)+'/signs/'+encodeURIComponent(key)+(duplicate?'/duplicate':'/place'),{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(duplicate?{placement}:placement)});const data=await response.json();if(!response.ok)throw new Error(data.message||'Kunde inte placera skylten.');await placedCorel(data);}catch(error){setError(error.message);}finally{setBusy(false);}}
+  async function saveBuyerSign(marker,changes) {
+    const key=signOnly?initialSign.key:`drawing:${drawing.id}:${marker.id}`;
+    const response=await fetch(`/api/projects/${encodeURIComponent(project.id)}/signs/${encodeURIComponent(key)}/buyer-edit`,{
+      method:'PATCH',headers:{...headers,'Content-Type':'application/json'},
+      body:JSON.stringify({...changes,expectedUpdatedAt:marker.updatedAt||null})
+    });
+    const data=await response.json();
+    if(!response.ok)throw new Error(data.message||'Kunde inte spara skylten.');
+    setMarkers(previous=>previous.map(item=>item.id===data.sign.id?data.sign:item));
+    return data.sign;
+  }
+  async function saveBuyerPlacement(marker,placement){
+    setBusy(true);
+    setError('');
+    try { await saveBuyerSign(marker,{placement}); }
+    catch(error){
+      setMarkers(previous=>previous.map(item=>item.id===marker.id?{...item,x:marker.x,y:marker.y}:item));
+      setError(error.message);
+      return;
+    } finally { setBusy(false); }
+    onSaved?.();
+  }
   async function saveMarker(event) {
     event.preventDefault(); if (editorReadOnly || uploadingProduction || uploadingDecalArtwork) return; setBusy(true); setError("");
     try {
@@ -550,14 +592,8 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
       if(payload.configuration.hangingStack){payload.configuration.hangingStack={...payload.configuration.hangingStack,items:payload.configuration.hangingStack.items.map(item=>({...item,configuration:{...withoutHangingStack(item.configuration),hangingSignSymbolAssets:getHangingSignSymbolAssets(item.configuration),quantity:1}}))};}
       validateProjectConfiguration(payload.configuration);
       if (buyerEdit) {
-        const key = signOnly ? initialSign.key : `drawing:${drawing.id}:${selectedMarker.id}`;
-        const response = await fetch(`/api/projects/${encodeURIComponent(project.id)}/signs/${encodeURIComponent(key)}/buyer-edit`, {
-          method: 'PATCH', headers: {...headers, 'Content-Type': 'application/json'},
-          body: JSON.stringify({text: payload.text, symbols: payload.symbols, notes: payload.notes, configuration: payload.configuration, expectedUpdatedAt: selectedMarker.updatedAt || null, ...(isOT ? {quantity: boardQuantity} : signOnly&&!isElevator ? {quantity: Number(draft.quantity || 1)} : {})})
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || 'Kunde inte spara skylten.');
-        setMarkers(previous => previous.map(marker => marker.id === data.sign.id ? data.sign : marker));
+        await saveBuyerSign(selectedMarker,{text:payload.text,symbols:payload.symbols,notes:payload.notes,configuration:payload.configuration,
+          ...(isOT?{quantity:boardQuantity}:signOnly&&!isElevator?{quantity:Number(draft.quantity||1)}:{})});
         setModalOpen(false);
         await onSaved();
         if (signOnly) onClose();
@@ -608,9 +644,9 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     } catch (e) { setDeleteError(e.message); } finally { setBusy(false); }
   }
   function startMarkerDrag(event,marker){
-    if(readOnly||placing||event.button!==0)return;
+    if((readOnly&&!buyerCanMove)||placing||busy||event.button!==0)return;
     suppressMarkerClickRef.current=false;
-    markerDragRef.current={id:marker.id,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,originX:marker.x,originY:marker.y,start:coordinate(event),moved:false};
+    markerDragRef.current={id:marker.id,marker,pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,originX:marker.x,originY:marker.y,start:coordinate(event),moved:false};
     event.currentTarget.setPointerCapture(event.pointerId);
   }
   function markerDragPosition(event,gesture){
@@ -633,8 +669,10 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     const gesture=markerDragRef.current;
     if(!gesture||event.pointerId!==gesture.pointerId)return;
     markerDragRef.current=null;setDragged(null);
-    if(readOnly||!gesture.moved)return;
+    if(!gesture.moved)return;
     const coords=markerDragPosition(event,gesture);
+    if(buyerCanMove){await saveBuyerPlacement(gesture.marker,{...coords,page:gesture.marker.page});return;}
+    if(readOnly)return;
     try {
       if (registerMode) {
         const next = markers.map(m => m.id === gesture.id ? { ...m, ...coords } : m);
@@ -716,17 +754,17 @@ export default function ProjectDrawingPlanner({ project, drawing, headers, catal
     {copyToLibrary&&<SaveDrawingToLibraryDialog projectId={project.id} drawing={drawing} headers={headers} onClose={()=>setCopyToLibrary(false)} onSaved={item=>{setCopyToLibrary(false);setLibraryCopyMessage(`“${item.name}” har sparats i Ritningar med ${item.markers?.length||0} skyltar.`);}}/>}
     {libraryCopyMessage&&<div className="project-success" role="status">{libraryCopyMessage}</div>}
     {error && <div className="project-error" role="alert">{error}</div>}
-    {placing&&<div className="project-success" role="status" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{duplicateSource?`Kopia av ${label(duplicateSource)} – klicka på ritningen för att placera kopian.`:"Klicka på ritningen för att placera skylten."}</span><button type="button" className="project-secondary" onClick={cancelPlacement}>Avbryt placering</button></div>}
+    {placing&&<div className="project-success" role="status" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><span>{moveTarget?`Flytta ${label(moveTarget)} – klicka på den nya platsen på ritningen.`:duplicateSource?`Kopia av ${label(duplicateSource)} – klicka på ritningen för att placera kopian.`:"Klicka på ritningen för att placera skylten."}</span><button type="button" className="project-secondary" onClick={cancelPlacement}>Avbryt placering</button></div>}
     <div className="jsf-planner-tools" role="toolbar" aria-label="Ritningsverktyg"><div className="jsf-planner-page-tools"><button type="button" aria-label="Föregående sida" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>‹</button><span>Sida {page} av {pages}</span><button type="button" aria-label="Nästa sida" disabled={page >= pages} onClick={() => setPage(p => p + 1)}>›</button></div><div className="jsf-planner-zoom-tools"><button type="button" aria-label="Zooma ut" disabled={zoom <= MIN_DRAWING_ZOOM} onClick={() => changeZoom(zoomRef.current > 2 ? zoomRef.current / 1.25 : zoomRef.current - .25)}>−</button><output aria-label="Zoomnivå">{Math.round(zoom * 100)} %</output><button type="button" aria-label="Zooma in" disabled={zoom >= MAX_DRAWING_ZOOM} onClick={() => changeZoom(zoomRef.current >= 2 ? zoomRef.current * 1.25 : zoomRef.current + .25)}>+</button></div><button type="button" className="jsf-planner-fit" disabled={!pdfReady || renderedPage !== page} onClick={fitDrawing}>Anpassa</button><span className="jsf-tools-spacer"/><button type="button" aria-pressed={expanded} onClick={toggleFullscreen}><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5"/></svg><span>{expanded ? "Lämna helskärm" : "Helskärm"}</span></button></div>
     <div className="jsf-planner-body"><div ref={scrollRef} className="jsf-planner-scroll" style={{ touchAction: "none", cursor: placing ? "crosshair" : panning ? "grabbing" : "grab", userSelect: "none" }} onPointerDown={startMousePan} onPointerMove={moveMousePan} onPointerUp={endMousePan} onPointerCancel={endMousePan} onLostPointerCapture={endMousePan}><div className="jsf-planner-scale" style={{ width: baseSize.width * zoom, height: baseSize.height * zoom }}><div ref={stageRef} className={`jsf-planner-stage ${placing ? "is-placing" : ""}`} style={{ width: baseSize.width, height: baseSize.height, transform: `scale(${zoom})` }} onClick={clickStage} onPointerMove={moveMarkerDrag} onPointerUp={finishDrag} onPointerCancel={cancelMarkerDrag} onLostPointerCapture={cancelMarkerDrag}>
-      <canvas ref={canvasRef}/><DrawingDetailLayer pdf={pdfReady?pdfRef.current:null} page={page} zoom={zoom} baseSize={baseSize} scrollRef={scrollRef} stageRef={stageRef}/>{current.map(m => <button type="button" key={m.id} className={`jsf-marker ${selected === m.id ? "selected" : ""} ${searchActive ? matchesSearch(m) ? "search-match" : "search-muted" : ""}`} style={{ zIndex:2, cursor:readOnly?"pointer":"grab", left: `${m.x * 100}%`, top: `${m.y * 100}%`, "--marker-inverse-zoom":1/zoom, transform: `translate(-50%, -50%) scale(${1 / zoom})` }} onClick={e => { e.stopPropagation(); if(suppressMarkerClickRef.current){suppressMarkerClickRef.current=false;return;}if(!placing)selectMarker(m); }} onPointerDown={e=>startMarkerDrag(e,m)} title={`${label(m)} – ${markerArticleInfo(m).articleNumber} ${markerArticleInfo(m).name}${m.text ? ` – ${m.text}` : ""}`}>{String(label(m)).replace(/^S/, "")}</button>)}
+      <canvas ref={canvasRef}/><DrawingDetailLayer pdf={pdfReady?pdfRef.current:null} page={page} zoom={zoom} baseSize={baseSize} scrollRef={scrollRef} stageRef={stageRef}/>{current.map(m => <button type="button" key={m.id} className={`jsf-marker ${selected === m.id ? "selected" : ""} ${searchActive ? matchesSearch(m) ? "search-match" : "search-muted" : ""}`} style={{ zIndex:2, cursor:readOnly&&!buyerCanMove?"pointer":"grab", left: `${m.x * 100}%`, top: `${m.y * 100}%`, "--marker-inverse-zoom":1/zoom, transform: `translate(-50%, -50%) scale(${1 / zoom})` }} onClick={e => { e.stopPropagation(); if(suppressMarkerClickRef.current){suppressMarkerClickRef.current=false;return;}if(!placing)selectMarker(m); }} onPointerDown={e=>startMarkerDrag(e,m)} title={`${label(m)} – ${markerArticleInfo(m).articleNumber} ${markerArticleInfo(m).name}${m.text ? ` – ${m.text}` : ""}`}>{String(label(m)).replace(/^S/, "")}</button>)}
     </div></div></div>
     <aside id={sidePanelId} hidden={sideHidden} className="jsf-planner-side"><h3>{registerMode ? "Skyltregister" : "Skyltplanering"}</h3><fieldset className="jsf-marker-filters"><legend>Visa skyltgrupper</legend><label><input type="checkbox" checked={visibleGroups===null} onChange={e=>setVisibleGroups(e.target.checked?null:[])}/>Alla</label>{groups.map(group=><label key={group.id}><input type="checkbox" checked={visibleGroups?.includes(group.id)||false} onChange={()=>toggleGroup(group.id)}/>{group.name}</label>)}</fieldset><label className="jsf-marker-search"><span>Sök skyltar</span><input type="search" value={markerSearch} onChange={e=>setMarkerSearch(e.target.value)} placeholder="Artikelnummer, namn eller skylttext"/></label>{markerSearch&&<button type="button" className="jsf-marker-search-clear" onClick={()=>setMarkerSearch("")}>Rensa sökning</button>}<h4 aria-live="polite">{searchActive ? `${results.length} träffar` : markers.some(marker=>marker.unplaced)?"Skyltar på sidan och utan placering":"Skyltar på denna sida"}</h4><div className="jsf-marker-list-scroll" role="region" aria-label="Skyltar på denna sida" tabIndex={0}>{results.map(m => {const info=markerArticleInfo(m);return <div key={m.id} className="jsf-marker-result"><button className="jsf-marker-list" onClick={() => selectMarker(m)}>
       <div className="jsf-marker-list-heading"><span>{label(m)}{m.unplaced?" · Utan placering":searchActive?` · Sida ${m.page}`:""}</span>{info.articleNumber&&<span>Art. {info.articleNumber}</span>}</div>
       <div className="jsf-marker-list-article">{info.name}</div>
       {m.buyerEditedAt&&<small>Ändrad av beställare</small>}
       {markerText(m)&&<div className="jsf-marker-list-text">{markerText(m)}</div>}
-    </button>{!readOnly&&<button type="button" className="jsf-marker-locate" disabled={busy} aria-label={`Duplicera ${label(m)}`} onClick={()=>startDuplicate(m)}>Duplicera skylt</button>}{!m.unplaced&&<button type="button" className="jsf-marker-locate" aria-label={`Visa ${label(m)} på ritningen`} onClick={()=>locateMarker(m)}>Visa på ritningen →</button>}</div>})}{!results.length&&<p className="jsf-marker-no-results">{searchActive?"Inga skyltar matchar sökningen och valda grupper.":"Inga skyltar i valda grupper på denna sida."}</p>}</div></aside></div>
+    </button>{buyerCanMove&&<button type="button" className="jsf-marker-locate" disabled={busy||placing||Boolean(dragged)} aria-label={`Flytta ${label(m)} på ritningen`} onClick={()=>startMove(m)}>Flytta på ritningen</button>}{!readOnly&&<button type="button" className="jsf-marker-locate" disabled={busy} aria-label={`Duplicera ${label(m)}`} onClick={()=>startDuplicate(m)}>Duplicera skylt</button>}{!m.unplaced&&<button type="button" className="jsf-marker-locate" disabled={Boolean(moveTarget)} aria-label={`Visa ${label(m)} på ritningen`} onClick={()=>locateMarker(m)}>Visa på ritningen →</button>}</div>})}{!results.length&&<p className="jsf-marker-no-results">{searchActive?"Inga skyltar matchar sökningen och valda grupper.":"Inga skyltar i valda grupper på denna sida."}</p>}</div></aside></div>
     
     </>}
     {corelEditor&&<SignDetails project={project} sign={corelEditor.new?null:corelEditor} placement={corelEditor.new&&!draft.unplaced?{drawingId:drawing.id,page:draft.page,x:draft.x,y:draft.y}:undefined} headers={headers} readOnly={readOnly} canEditExistingSigns={canEditExistingSigns} onClose={()=>setCorelEditor(null)} onSaved={placedCorel} onDuplicate={!registerMode&&!signOnly?startDuplicate:undefined} onDelete={!registerMode&&!signOnly?confirmDeleteMarker:undefined}/>}
