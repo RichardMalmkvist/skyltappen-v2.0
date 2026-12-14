@@ -3,33 +3,20 @@ import {getSignArtwork} from '../../data/signArtwork';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {openPdf} from '../../data/browserPdf';
-import BadgePreview from '../products/BadgePreview';
-import {hasPhotographicDoorPreview} from '../../data/doorPhotoPreview';
-import FittedProductPreview from '../products/FittedProductPreview';
-import AreaPreview from '../products/AreaPreview';
-import {isAreaPriced} from '../../data/areaPricing';
-import {getFormPreviewConfig} from '../../data/previewHelpers';
 import {projectProofGroups,projectProofPages,proofMarkers,proofFormat,proofAnnotations,proofLocationLines} from '../../data/projectProof';
 import useModalFocus from '../../hooks/useModalFocus';
 import ProofSignFeedback from './ProofSignFeedback';
-import RoadAssemblyProof,{hasRoadAssembly} from './RoadAssemblyProof';
+import {hasRoadAssembly} from './RoadAssemblyProof';
+import ProofProduct from './ProofProduct';
+import ProofZoom,{useProofZoom} from './ProofZoom';
 import './ProjectProofModal.css';
 const money=value=>Number(value||0).toLocaleString('sv-SE',{style:'currency',currency:'SEK'});
 const EMPTY_ARTWORK=[];
-const supported=['parking_pole','parking_sign','badge','door_sign','hanging_sign','profession','destination_cube','dibond_sign','ot_board','elevator_board'];
+export {ProofProduct};
 
 function ProofNotes({notes}){
  const annotation=proofAnnotations(notes);
  return <>{annotation.rooms.length>0&&<p className="proof-room-list">Rum: {annotation.rooms.join(', ')}</p>}{annotation.notes.length>0&&<p className="proof-note-list">Anteckningar: {annotation.notes.join('; ')}</p>}</>;
-}
-
-export function ProofProduct({group,align="center",showPrices=false}){
- const {product,form}=group;
- if(group.archivedImage)return <img className="proof-frozen-artwork" src={group.archivedImage} alt={product?.name||'Skylt'}/>;
- if(!product)return <p className="proof-missing">Artikel {group.articleNumber} saknas i artikelregistret. Kontrollera underlaget.</p>;
- if(hasRoadAssembly(group))return <FittedProductPreview><RoadAssemblyProof group={group} showPrices={showPrices}/></FittedProductPreview>;
- const preview=getFormPreviewConfig(product);
- return <FittedProductPreview align={align} horizontalAlign="right">{isAreaPriced(product)?<AreaPreview product={product} form={form} maxWidth={430}/>:(supported.includes(preview.previewType)||form?.dibondSign?.uploadedArtwork||hasPhotographicDoorPreview(product))?<BadgePreview photographic product={product} badgeId={preview.badgeId} productType={preview.productType} productForm={form} maxWidth={430}/>:product.image?<img src={product.image} alt={product.name}/>:<p className="proof-missing">Produktbild saknas</p>}</FittedProductPreview>;
 }
 
 async function loadPlans(project,adminPassword,signal,onProgress,proofId){
@@ -71,13 +58,22 @@ export default function ProjectProofModal({project,catalog,adminPassword,onClose
  const [feedback,setFeedback]=useState(null),[feedbackBusy,setFeedbackBusy]=useState(false);
  const feedbackReturn=useRef(null),restoringFeedback=useRef(false);
  const [plans,setPlans]=useState([]),[ready,setReady]=useState(false),[error,setError]=useState(''),[progress,setProgress]=useState('Förbereder ritningar…'),[attempt,setAttempt]=useState(0),[printing,setPrinting]=useState(false);
- const root=useRef(null),previousTitle=useRef(null);
+ const root=useRef(null),viewport=useRef(null),previousTitle=useRef(null);
+ const [zoom,setZoom]=useProofZoom(viewport,!feedback);
  useModalFocus(true,root,()=>{if(publishing||feedbackBusy)return;if(feedback){restoringFeedback.current=true;setFeedback(null);}else onClose();});
- useEffect(()=>{if(feedback){root.current.scrollTop=0;return;}if(restoringFeedback.current){restoringFeedback.current=false;root.current.scrollTop=feedbackReturn.current?.top||0;Array.from(root.current.querySelectorAll('[data-proof-feedback]')).find(button=>button.dataset.proofFeedback===feedbackReturn.current?.key)?.focus({preventScroll:true});}},[feedback]);
+ useEffect(()=>{
+  const view=viewport.current;
+  if(feedback||!view||!restoringFeedback.current)return;
+  restoringFeedback.current=false;
+  const saved=feedbackReturn.current;
+  view.scrollTop=saved?.top||0;
+  view.scrollLeft=saved?.left||0;
+  Array.from(view.querySelectorAll('[data-proof-feedback]')).find(button=>button.dataset.proofFeedback===saved?.key)?.focus({preventScroll:true});
+ },[feedback]);
  const grouped=useMemo(()=>{try{return {groups:projectProofGroups(snapshot.project,snapshot.catalog.articles)}}catch(error){return {groups:[],error:error.message}}},[snapshot]);
  const groups=useMemo(()=>grouped.groups.map(group=>({...group,archivedImage:artwork.find(item=>item.signKey===group.locations[0]?.signKey)?.image})),[grouped.groups,artwork]);
  const canComment=Boolean(reviewReady&&onSignFeedback&&publication?.current&&['pending','changes_requested'].includes(publication.status));
- function openFeedback(group,location,event){feedbackReturn.current={top:root.current.scrollTop,key:event.currentTarget.dataset.proofFeedback};setFeedback({group,location});}
+ function openFeedback(group,location,event){feedbackReturn.current={top:viewport.current.scrollTop,left:viewport.current.scrollLeft,key:event.currentTarget.dataset.proofFeedback};setFeedback({group,location});}
  function closeFeedback(){if(feedbackBusy)return;restoringFeedback.current=true;setFeedback(null);}
  const commentCount=group=>(publication?.comments||[]).filter(comment=>group.locations.some(location=>location.drawingId===comment.sign?.drawingId&&location.markerId===comment.sign?.markerId)).length;
  useEffect(()=>{
@@ -99,7 +95,16 @@ export default function ProjectProofModal({project,catalog,adminPassword,onClose
  async function archive(){
   if(archived)return archived;
   if(!onArchive)throw new Error('Öppna korrekturet från projektets korrekturflik för att spara PDF.');
-  const captured=await captureProjectProof(root.current,{'x-admin-password':adminPassword},setProgress);
+  const dialog=root.current;
+  const view=viewport.current,top=view.scrollTop,left=view.scrollLeft;
+  dialog.dataset.exporting='true';
+  let captured;
+  try{captured=await captureProjectProof(dialog,{'x-admin-password':adminPassword},setProgress);}
+  finally{
+   delete dialog.dataset.exporting;
+   view.scrollTop=top;
+   view.scrollLeft=left;
+  }
   const saved=await onArchive({...captured,showPrices});setArchived(saved);return saved;
  }
  async function download(){
@@ -143,9 +148,11 @@ export default function ProjectProofModal({project,catalog,adminPassword,onClose
  const heading=[projectData.customer,projectData.name].filter(Boolean).join(' · ');
  const header=(subtitle)=><header className="proof-page-header"><div><small>KORREKTUR · {publication?.proofNumber||projectData.number} · VERSION {version.trim()||'1.1'} · {date}</small><h2>{heading}</h2><p>{[projectData.targetPoint&&`Målpunkt ${projectData.targetPoint}`,projectData.floor&&`Plan ${projectData.floor}`,subtitle].filter(Boolean).join(' · ')}</p></div><strong>{projectData.customerReference||projectData.projectCode||''}</strong></header>;
  const footer=number=><footer className="proof-page-footer"><img src="/jsf-logo.jpg" alt="Jönköpings Skyltfabrik"/><span>Korrektur – kontrollera text, utseende och placering. Bilderna visas inte i skala.</span><img className="proof-region-logo" src="/logoRJL_transparent.png" alt="Region Jönköpings län"/><span>{number} / {totalPages}</span></footer>;
- return createPortal(<div className="project-proof-overlay" role="dialog" aria-modal="true" aria-label={`Korrektur ${projectData.number}`} ref={root} tabIndex={-1}>
+ return createPortal(<div className="project-proof-overlay project-proof-review" role="dialog" aria-modal="true" aria-label={`Korrektur ${projectData.number}`} ref={root} tabIndex={-1}>
   {feedback?<ProofSignFeedback key={feedback.group.key} group={feedback.group} initialLocation={feedback.location} preview={<ProofProduct group={feedback.group}/>} comments={publication?.comments||[]} version={publication.version} onSave={onSignFeedback} onClose={closeFeedback} onBusy={setFeedbackBusy}/>:<>
   <div className="proof-toolbar"><div><strong>Korrektur {publication?.proofNumber||projectData.number}</strong><small>{publication?.archiveRequired?'Granska skyltarna. PDF-filen sparas med denna version.':'Granska och välj Skriv ut / spara PDF. Välj A4 liggande och stäng av webbläsarens sidhuvud och sidfot.'}</small></div><label><input type="checkbox" checked={showPrices} disabled={publishing||printing||Boolean(archived)||(publication&&publication.status!=='draft')} onChange={event=>setShowPrices(event.target.checked)}/>Visa priser</label><label>Version<input aria-label="Korrekturversion" value={version} disabled={!!publication} maxLength={20} onChange={event=>setVersion(event.target.value)}/></label><button type="button" disabled={!ready||printing||publishing||!!grouped.error||!!error||groups.some(group=>!group.product)} onClick={print}>{printing?'Sparar PDF…':publication?.archiveRequired||publication?.pdf?'Hämta PDF':'Skriv ut / spara PDF'}</button>{onPublish&&<button type="button" disabled={!ready||publishing||printing||!!grouped.error||groups.some(group=>!group.product)} onClick={publish}>{publishing?'Skickar…':'Skicka för godkännande'}</button>}{onSaveToOrder&&<button type="button" disabled={!ready||publishing||printing||!!grouped.error||groups.some(group=>!group.product)} onClick={saveToOrder}>{existingOrder?'Spara korrektur på ordern':'Godkänn internt och skapa order'}</button>}<button type="button" disabled={publishing||printing} onClick={onClose}>Stäng</button></div>
+  <ProofZoom zoom={zoom} setZoom={setZoom}/>
+  <div className="proof-viewport" ref={viewport}>
   {(printing||publishing)&&<p className="proof-progress" role="status">{progress}</p>}
   {publication&&<p className="proof-progress">Sparat korrektur version {publication.version}{publication.status==='draft'?` – granskas före utskick till ${publication.recipientEmail}`:publication.status==='approved'?` – godkänt av ${publication.approvedBy?.name||publication.recipientName}`:publication.status==='changes_requested'?' – ändringar begärda, inte godkänt':' – för godkännande'}. Den här vyn visar den sparade versionen.</p>}
   {(error||grouped.error)&&<div className="proof-alert" role="alert">{error||grouped.error}{!grouped.error&&<button onClick={()=>setAttempt(value=>value+1)}>Försök igen</button>}</div>}
@@ -153,9 +160,10 @@ export default function ProjectProofModal({project,catalog,adminPassword,onClose
   {!groups.length&&!grouped.error&&<p className="proof-progress">Inga skyltar i projektet.</p>}
   {canComment&&<p className="proof-comment-instructions">Välj Kommentera skylten under en skylt eller klicka på en position på ritningen för att kommentera, begära justering eller flytt. Har samma skylt flera positioner väljer du vilken det gäller.</p>}
   {groups.some(group=>!group.product)&&<p className="proof-progress">En eller flera artiklar saknas i artikelregistret. Kontrollera markeringarna i korrekturet.</p>}
-  <div className="proof-pages">
-   {productPages.map((page,index)=><section className={`proof-page${page.spacious?" proof-page-spacious":""}${page.groups.length===1?" proof-page-single":""}`} key={`products-${index}`} aria-label={`Produktsida ${index+1}`}>{header(page.label)}<div className="proof-products">{page.groups.map(group=><article className={`proof-product${hasRoadAssembly(group)?" proof-product-road-assembly":""}`} key={group.key}><div className={`proof-product-image${canComment?" proof-product-image-with-feedback":""}`}><div className="proof-product-artwork" data-proof-artwork={JSON.stringify(group.locations.map(location=>location.signKey))} data-proof-vector-id={getSignArtwork(group.form)?.id}><ProofProduct group={group} showPrices={showPrices} align={page.groups.length===1?"bottom":"center"}/></div>{canComment&&<button type="button" className="proof-image-feedback-button" data-proof-feedback={group.key} aria-label={`Kommentera skylt ${group.locations.map(location=>location.position).join(', ')}`} onClick={event=>openFeedback(group,null,event)}><span className="proof-image-feedback-label">{commentCount(group)?`${commentCount(group)} ${commentCount(group)===1?"kommentar":"kommentarer"} · Öppna`:'Kommentera skylten'}</span></button>}</div><div className="proof-product-info">{!hasRoadAssembly(group)&&<><strong>{group.product?.categoryId==='project-special'?'Specialskylt':`Art.nr ${group.articleNumber}`}</strong><h3>{group.product?.name||'Artikel saknas'}</h3>{(group.form.otBoardName||group.form.elevatorBoardVariant?.name)&&<p>{[group.form.otBoardLocation||group.form.elevatorBoardVariant?.location,group.form.otBoardName||group.form.elevatorBoardVariant?.name].filter(Boolean).join(' · ')}</p>}{group.product?.desc&&<p>{group.product.desc.length>160?group.product.desc.slice(0,157)+"…":group.product.desc}</p>}<p>Format: {proofFormat(group.product,group.form)||'Ej angivet'}<br/>Antal: {group.quantity} st</p><p>{group.product?.material}</p></>}<ProofNotes notes={group.notes}/><p className="proof-locations">{proofLocationLines(group.locations).map((line,index)=><span key={index}>{line}</span>)}</p>{showPrices&&group.product&&!hasRoadAssembly(group)&&<strong>{money(group.form.unitPrice??group.product.price??group.product.unitPrice)} / st exkl. moms</strong>}</div></article>)}</div>{footer(index+1)}</section>)}
+  <div className="proof-pages" style={{'--proof-zoom':zoom/100}}>
+   {productPages.map((page,index)=><section className={`proof-page${page.spacious?" proof-page-spacious":""}${page.groups.length===1?" proof-page-single":""}`} key={`products-${index}`} aria-label={`Produktsida ${index+1}`}>{header(page.label)}<div className="proof-products">{page.groups.map(group=><article className={`proof-product${hasRoadAssembly(group)?" proof-product-road-assembly":""}${canComment?" proof-product-with-feedback":""}`} key={group.key}><div className="proof-product-image"><div className="proof-product-artwork" data-proof-artwork={JSON.stringify(group.locations.map(location=>location.signKey))} data-proof-vector-id={getSignArtwork(group.form)?.id}><ProofProduct group={group} showPrices={showPrices} align="bottom"/></div></div><div className="proof-product-info">{!hasRoadAssembly(group)&&<><strong>{group.product?.categoryId==='project-special'?'Specialskylt':`Art.nr ${group.articleNumber}`}</strong><h3>{group.product?.name||'Artikel saknas'}</h3>{(group.form.otBoardName||group.form.elevatorBoardVariant?.name)&&<p>{[group.form.otBoardLocation||group.form.elevatorBoardVariant?.location,group.form.otBoardName||group.form.elevatorBoardVariant?.name].filter(Boolean).join(' · ')}</p>}{group.product?.desc&&<p>{group.product.desc.length>160?group.product.desc.slice(0,157)+"…":group.product.desc}</p>}<p>Format: {proofFormat(group.product,group.form)||'Ej angivet'}<br/>Antal: {group.quantity} st</p><p>{group.product?.material}</p></>}<ProofNotes notes={group.notes}/><p className="proof-locations">{proofLocationLines(group.locations).map((line,index)=><span key={index}>{line}</span>)}</p>{showPrices&&group.product&&!hasRoadAssembly(group)&&<strong>{money(group.form.unitPrice??group.product.price??group.product.unitPrice)} / st exkl. moms</strong>}</div>{canComment&&<button type="button" className="proof-image-feedback-button" data-proof-feedback={group.key} aria-label={`Kommentera skylt ${group.locations.map(location=>location.position).join(', ')}`} onClick={event=>openFeedback(group,null,event)}><span className="proof-image-feedback-label">{commentCount(group)?`${commentCount(group)} ${commentCount(group)===1?"kommentar":"kommentarer"} · Öppna`:'Kommentera skylten'}</span></button>}</article>)}</div>{footer(index+1)}</section>)}
    {plans.map((plan,index)=><section className="proof-page proof-plan-page" key={`${plan.drawingId}-${plan.page}`} aria-label={`Ritning ${plan.drawingName}, sida ${plan.page}`}>{header(`${plan.drawingName} · Ritningssida ${plan.page}/${plan.pages}`)}<div className="proof-plan-area"><div className="proof-plan-image" style={{aspectRatio:`${plan.width}/${plan.height}`,maxWidth:`${(plan.width/plan.height)*470}px`}}><img src={plan.image} alt={`${plan.drawingName}, sida ${plan.page}`}/>{plan.markers.map(marker=>{const group=groups.find(group=>group.locations.some(location=>location.drawingId===plan.drawingId&&location.markerId===marker.id));const location=group?.locations.find(location=>location.drawingId===plan.drawingId&&location.markerId===marker.id);const hasFeedback=(publication?.comments||[]).some(comment=>comment.sign?.drawingId===plan.drawingId&&comment.sign?.markerId===marker.id);return canComment&&group&&marker.id?<button type="button" key={marker.id} className={`proof-position proof-position-feedback${hasFeedback?' has-feedback':''}`} data-proof-feedback={plan.drawingId+'-'+marker.id} aria-label={`Kommentera skylt ${marker.position} på ${plan.drawingName}`} style={{left:`${marker.x*100}%`,top:`${marker.y*100}%`}} onClick={event=>openFeedback(group,location,event)}>{marker.position}</button>:<span key={marker.id||marker.position} className="proof-position" style={{left:`${marker.x*100}%`,top:`${marker.y*100}%`}}>{marker.position}</span>;})}</div><p>{plan.markers.length} skyltpositioner på sidan. Positionsnumren återfinns på produktsidorna.</p></div>{footer(productPages.length+index+1)}</section>)}
+  </div>
   </div>
  </>}
  </div>,document.body);

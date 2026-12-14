@@ -50,8 +50,8 @@
 @media print{
  .jsf-product-workspace{height:auto!important;display:block!important}
  .jsf-product-workspace>.jsf-product-fields{overflow:visible!important;max-height:none!important}
- .jsf-fitted-preview{height:auto;overflow:visible}
- .jsf-fitted-preview-content{position:static;transform:none!important}
+ body:not(.jsf-print-project-proof) .jsf-fitted-preview{height:auto;overflow:visible}
+ body:not(.jsf-print-project-proof) .jsf-fitted-preview-content{position:static;transform:none!important}
 }
 
 /* Mobile editing: readable controls avoid focus zoom, without disabling pinch zoom. */

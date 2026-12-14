@@ -15,7 +15,7 @@ import ProjectApprovalPanel from "../../components/projects/ProjectApprovalPanel
 import ProjectProofModal from "../../components/projects/ProjectProofModal";
 import ProjectDrawingPlanner from "./ProjectDrawingPlanner";
 import "./ProjectWorkspace.css";
-import {projectMatchesPurchaser,projectPurchaserOptions} from "../../data/projectPurchasers";
+import {projectBelongsToUser,projectMatchesPurchaser,projectPurchaserOptions} from "../../data/projectPurchasers";
 
 const EMPTY = { purchaserName:"",purchaserEmail:"",purchaserPhone:"", name:"",customer:"",contact:"",phone:"",email:"",accountNumber:"",customerReference:"",projectCode:"",managementObject:"",targetPoint:"",property:"",building:"",floor:"",room:"",priority:"planeringsbar",requestedCompletionDate:"",requestedExecutionNote:"",responsible:"",notes:"",status:"Planering" };
 const STATUS = ["Planering", "Pågående", "Pausat", "Avslutat"];
@@ -70,6 +70,7 @@ export default function AdminProjectsPage({ adminPassword, initialProjectId, ini
   }
   const headers = { "x-admin-password": adminPassword };
   const selected = projects.find(p => p.id === selectedId);
+  const canEditExistingSigns = Boolean(nav.role === 'bestallare' && selected && projectBelongsToUser(selected,nav.user));
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -168,7 +169,7 @@ export default function AdminProjectsPage({ adminPassword, initialProjectId, ini
       {!editing&&!activeDrawing&&<ProjectFolderTrail folders={folders} folderId={selected?selected.folderId:folderId} onNavigate={navigateFolder}/>}
       {(error||catalogError)&&<WorkspaceFeedback error>{error||catalogError}</WorkspaceFeedback>}
       {notice&&<WorkspaceFeedback onDismiss={()=>setNotice("")}>{notice}</WorkspaceFeedback>}
-      {selected && activeDrawing ? <ProjectDrawingPlanner readOnly={readOnly} key={activeDrawing} project={selected} drawing={selected.drawings.find(d => d.id === activeDrawing)} headers={headers} catalog={catalog} onClose={() => { setActiveDrawing(null); load(); }} onSaved={load} /> : null}
+      {selected && activeDrawing ? <ProjectDrawingPlanner readOnly={readOnly} canEditExistingSigns={canEditExistingSigns} key={activeDrawing} project={selected} drawing={selected.drawings.find(d => d.id === activeDrawing)} headers={headers} catalog={catalog} onClose={() => { setActiveDrawing(null); load(); }} onSaved={load} /> : null}
       {!selected && !editing && <>
         <div className="project-stats">{[["Totalt antal projekt", scoped.length], ["Aktiva projekt", scoped.filter(p => p.status === "Pågående").length], ["I planering", scoped.filter(p => p.status === "Planering").length], ["Avslutade", scoped.filter(p => p.status === "Avslutat").length]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
         <div className="project-filters"><input aria-label="Sök projekt" placeholder="Sök projekt, kund, mapp eller projektnummer..." value={search} onChange={e => setSearch(e.target.value)} /><select aria-label="Filtrera projekt på beställare" value={purchaserFilter} onChange={e=>setPurchaserFilter(e.target.value)}><option value="all">Alla beställare</option>{(nav.user||nav.role==="bestallare")&&<option value="mine">Mina projekt</option>}{projectPurchaserOptions(projects).map(option=><option key={option.key} value={option.key}>{option.label}</option>)}<option value="unassigned">Utan beställare</option></select><select aria-label="Sortera projekt" value={sort} onChange={e=>setSort(e.target.value)}><option value="recent">Senaste först</option><option value="name">Projektnamn A–Ö</option><option value="buyer">Beställare A–Ö</option></select><select aria-label="Filtrera status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>{["Alla", ...STATUS].map(s => <option key={s}>{s}</option>)}</select></div>
@@ -192,7 +193,7 @@ export default function AdminProjectsPage({ adminPassword, initialProjectId, ini
           </div>
           <div className="project-workspace-content" hidden={workspaceView!=='proof'}>          <ProjectApprovalPanel catalog={catalog} openRequest={openRequest} initialProofId={initialProofId} key={selected.id} project={selected} adminPassword={adminPassword} role={nav.role} onOrderSaved={load}/>
 </div>
-          <div className="project-workspace-content" hidden={workspaceView!=='signs'}><ProjectSignList key={selected.id} project={selected} catalog={catalog} headers={headers} readOnly={readOnly} onSaved={load} onDrawing={setActiveDrawing}/></div>
+          <div className="project-workspace-content" hidden={workspaceView!=='signs'}><ProjectSignList key={selected.id} project={selected} catalog={catalog} headers={headers} readOnly={readOnly} canEditExistingSigns={canEditExistingSigns} onSaved={load} onDrawing={setActiveDrawing}/></div>
           <div className="project-workspace-content" hidden={workspaceView!=='documents'}>          {(nav.role!=="bestallare"||selected.orderId)&&<div className="project-panel"><div className="project-detail-heading"><div><h2>Order och dokument</h2><p>Alla skyltar i skyltlistan följer med, även skyltar utan ritning och importerade original.</p></div><div style={{display:"flex",gap:10,flexWrap:"wrap",alignItems:"center"}}>{nav.role !== "bestallare" && <><button type="button" className="project-secondary" disabled={busy || !allMarkers.length} onClick={()=>setWorkspaceView('proof')}>Skapa korrektur – PDF</button><button type="button" className="project-secondary" disabled={busy || !allMarkers.length} onClick={openProjectQuote}>Visa offert</button></>}{selected.orderId ? <strong>Order {selected.orderNumber || "skapad"}</strong> : !readOnly && <button type="button" className="project-primary" disabled={busy || !allMarkers.length} onClick={()=>{setOrderError('');setOrderConfirmation({id:selected.id,number:selected.number,count:allMarkers.length});}}>Skapa order från projekt</button>}</div></div></div>}
 </div>
         </>}

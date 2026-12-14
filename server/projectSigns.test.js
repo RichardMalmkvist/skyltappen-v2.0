@@ -12,7 +12,7 @@ async function fixture(run){
  await fs.writeFile(dataFile,JSON.stringify([originalProject]));
  const readProjects=async()=>JSON.parse(await fs.readFile(dataFile,'utf8')),writeProjects=async data=>fs.writeFile(dataFile,JSON.stringify(data));
  const app=express();app.use(express.json({limit:'8mb'}));
- const service=installProjectSigns(app,{directory,readProjects,writeProjects,readCatalog:async()=>catalog,markerFields,readAccess:async req=>['admin','personal','bestallare'].includes(req.headers.role),adminAccess:async req=>req.headers.role==='admin'});
+ const service=installProjectSigns(app,{directory,readProjects,writeProjects,readCatalog:async()=>catalog,markerFields,readAccess:async req=>['admin','personal','bestallare','other-buyer'].includes(req.headers.role),adminAccess:async req=>req.headers.role==='admin',buyerAccess:async req=>req.headers.role==='bestallare'});
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base='http://127.0.0.1:'+server.address().port;
  async function api(method,route,body,role='admin'){
   const response=await fetch(base+route,{method,headers:{role,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
@@ -20,6 +20,42 @@ async function fixture(run){
  }
  try{await run({api,service,readProjects,directory,originalProject,writeProjects});}finally{await new Promise(resolve=>server.close(resolve));assert.ok(path.resolve(directory).startsWith(path.join(os.tmpdir(),'jsf-project-signs-')));await fs.rm(directory,{recursive:true,force:true});}
 }
+test('assigned buyer edits an existing marker in place and preserves its order and production data',()=>fixture(async({api,readProjects})=>{
+ const route='/api/projects/p/signs/drawing%3Ad%3Am/buyer-edit';
+ const body={expectedUpdatedAt:null,text:'Ny skylttext',articleId:'missing',price:1,x:.9,configuration:{
+  customText:'Ny skylttext',dibondSign:{widthMm:650,heightMm:700,lines:[{text:'Ny skylttext'}],uploadedArtwork:{id:'client-file'}},
+  projectProductionArtwork:{id:'client-file'}
+ }};
+ for(const role of ['none','personal','other-buyer'])assert.equal((await api('PATCH',route,body,role)).status,403);
+ const response=await api('PATCH',route,body,'bestallare');
+ assert.equal(response.status,200);
+ const [project]=await readProjects(),[sign]=project.drawings[0].markers;
+ assert.equal(sign.id,'m');
+ assert.equal(sign.articleId,'a');
+ assert.equal(sign.x,.3);
+ assert.equal(sign.price,undefined);
+ assert.equal(sign.configuration.customText,'Ny skylttext');
+ assert.equal(sign.configuration.dibondSign.widthMm,650);
+ assert.equal(sign.configuration.dibondSign.uploadedArtwork,undefined);
+ assert.equal(sign.configuration.projectProductionArtwork,undefined);
+ assert.equal(project.orderId,'historical-order');
+ assert.ok(sign.buyerEditedAt);
+ assert.equal(project.updatedAt,sign.buyerEditedAt);
+ assert.equal(response.data.project.buyerSignHistory,undefined);
+ const changesRoute='/api/projects/p/signs/drawing%3Ad%3Am/changes';
+ for(const role of ['bestallare','personal','none'])assert.equal((await api('GET',changesRoute,null,role)).status,403);
+ const entry=(await api('GET',changesRoute)).data.entries[0];
+ assert.equal(entry.at,sign.buyerEditedAt);
+ assert.deepEqual(entry.changes.find(change=>change.label==='Skylttext'),{label:'Skylttext',before:'Old',after:'Ny skylttext'});
+ assert.ok(entry.changes.some(change=>change.label==='Bredd'&&change.after==='650 mm'));
+ assert.equal((await api('PATCH',route,body,'bestallare')).status,409);
+ const again=await api('PATCH',route,{expectedUpdatedAt:sign.updatedAt,notes:'Monteras på väggen'},'bestallare');
+ assert.equal(again.status,200);
+ const entries=(await api('GET',changesRoute)).data.entries;
+ assert.equal(entries.length,2);
+ assert.deepEqual(entries[0].changes,[{label:'Anteckningar',before:'–',after:'Monteras på väggen'}]);
+ assert.deepEqual(entries[1],entry);
+}));
 test('catalog signs need no drawing; mixed list reads existing markers without copying or migrating',()=>fixture(async({api,readProjects,originalProject,writeProjects})=>{
  const added=await api('POST','/api/projects/p/signs',{articleId:'a',configuration:{customText:'Reception'},text:'Reception',quantity:4,kind:'catalog',id:'forged',productionFile:{id:'fake'}});
  assert.equal(added.status,201);assert.notEqual(added.data.sign.id,'forged');assert.equal(added.data.sign.productionFile,undefined);assert.equal(added.data.sign.position,'S002');assert.equal(added.data.sign.quantity,4);

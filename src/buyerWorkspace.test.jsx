@@ -43,6 +43,38 @@ test('dashboard reports unavailable data rather than zero counts',async()=>{
  expect(await screen.findByRole('alert')).toHaveTextContent('Kunde inte hämta ordrar');
  expect(screen.getAllByText('–')).toHaveLength(3);
 });
+test('buyer opens a proof from the selected order',async()=>{
+ render(<AccountOrdersBrowser token="test" user={user}/>);
+ const detail=await screen.findByRole('region',{name:'Vald order'});
+ fireEvent.click(within(detail).getByRole('button',{name:'Korrektur'}));
+ const proof=await screen.findByRole('dialog',{name:'Korrektur ORDER-1'});
+ expect(within(proof).getByText('Antal: 2 st')).toBeInTheDocument();
+ fireEvent.click(within(proof).getByRole('button',{name:'Stäng'}));
+ expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+test('buyer opens the PDF linked to the selected project order',async()=>{
+ const create=URL.createObjectURL,revoke=URL.revokeObjectURL;
+ URL.createObjectURL=jest.fn(()=> 'blob:order-proof');
+ URL.revokeObjectURL=jest.fn();
+ const projectOrder={...regular,source:'project',projectId:'project',approvedProof:{id:'saved',version:'1.2'}};
+ fetch.mockImplementation(async url=>url==='/api/account/orders/one/proof'
+  ? {ok:true,blob:async()=>new Blob(['PDF'],{type:'application/pdf'})}
+  : {ok:true,json:async()=>({orders:[projectOrder,other]})});
+ try{
+  render(<AccountOrdersBrowser token="test" user={user}/>);
+  const detail=await screen.findByRole('region',{name:'Vald order'});
+  fireEvent.click(within(detail).getByRole('button',{name:'Korrektur'}));
+  const dialog=await screen.findByRole('dialog',{name:'Korrektur ORDER-1'});
+  const link=await within(dialog).findByRole('link',{name:'Öppna sparad PDF'});
+  expect(link).toHaveAttribute('href','blob:order-proof');
+  expect(fetch).toHaveBeenCalledWith('/api/account/orders/one/proof',expect.objectContaining({headers:{Authorization:'Bearer test'}}));
+  fireEvent.click(within(dialog).getByRole('button',{name:'Stäng'}));
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:order-proof');
+ }finally{
+  URL.createObjectURL=create;
+  URL.revokeObjectURL=revoke;
+ }
+});
 test('buyer opens, prints and closes acknowledgement for selected order',async()=>{
  window.print=jest.fn();
  render(<AccountOrdersBrowser token="test" user={user}/>);

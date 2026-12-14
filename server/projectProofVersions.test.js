@@ -20,13 +20,26 @@ async function fixture(run,{numbering=false}={}){
  const users=[{id:'admin',role:'admin',status:'approved',email:'admin@example.test'},{id:'buyer',role:'bestallare',status:'approved',email:'anna@example.test'},{id:'other',role:'bestallare',status:'approved',email:'other@example.test'},{id:'staff',role:'personal',status:'approved'}];
  const store=createProofStore(storage),app=express();app.use(express.json({limit:'35mb'}));
  const numbers=require('./orderNumbers').createOrderNumbers({...storage,readOrders:async()=>[{orderNumber:'0026119-00'}],now:()=>new Date(2026,10,6)});
- installProjectProofApprovals(app,{...(numbering?{reserveOrderNumber:project=>numbers.reserve(`project:${project.id}`)}:{}),store,assetStorage:storage,accountSession:async req=>users.find(user=>user.id===req.headers.user),readUsers:async()=>clone(users),readProjects:async()=>project?[clone(project)]:[],readCatalog:async()=>clone(catalog),getDrawing:async()=>({bytes:Buffer.from('%PDF-frozen-plan')}),buildQuote:async selected=>({cart:clone(selected.signs),orderTotal:123})});
+ const approvals=installProjectProofApprovals(app,{...(numbering?{reserveOrderNumber:project=>numbers.reserve(`project:${project.id}`)}:{}),store,assetStorage:storage,accountSession:async req=>users.find(user=>user.id===req.headers.user),readUsers:async()=>clone(users),readProjects:async()=>project?[clone(project)]:[],readCatalog:async()=>clone(catalog),getDrawing:async()=>({bytes:Buffer.from('%PDF-frozen-plan')}),buildQuote:async selected=>({cart:clone(selected.signs),orderTotal:123})});
  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base='http://127.0.0.1:'+server.address().port;
  async function api(method,route,body,user='admin'){const response=await fetch(base+route,{method,headers:{user,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});return {status:response.status,data:response.headers.get('Content-Type')?.includes('application/pdf')?Buffer.from(await response.arrayBuffer()):response.headers.get('Content-Type')?.includes('image/svg')?await response.text():response.headers.get('Content-Type')?.includes('image/')?Buffer.from(await response.arrayBuffer()):await response.json()};}
  const prepare=(extra={})=>api('POST','/api/projects/p/proofs/prepare',{expectedUpdatedAt:project.updatedAt,newProof:true,selectedSignKeys:['drawing:d:m','s','c'],...extra});
  const archive=async proof=>api('POST',`/api/project-proofs/${proof.id}/pdf`,{showPrices:true,pages:[page],artwork:proof.selectedSignKeys.map(signKey=>({signKey,signKeys:[signKey],image:picture}))});
- try{await run({api,prepare,archive,store,project,catalog,production,files,storage,numbers,setProject:value=>project=value});}finally{await new Promise(resolve=>server.close(resolve));assert.ok(path.resolve(directory).startsWith(path.join(os.tmpdir(),'jsf-proof-versions-')));await fs.rm(directory,{recursive:true,force:true});}
+ try{await run({api,prepare,archive,store,project,catalog,production,files,storage,numbers,approvals,users,setProject:value=>project=value});}finally{await new Promise(resolve=>server.close(resolve));assert.ok(path.resolve(directory).startsWith(path.join(os.tmpdir(),'jsf-proof-versions-')));await fs.rm(directory,{recursive:true,force:true});}
 }
+test('only the purchaser can open a draft PDF explicitly attached to their order',()=>fixture(async({prepare,archive,api,store,approvals,users})=>{
+ const {data:{proof}}=await prepare();
+ assert.equal((await archive(proof)).status,200);
+ const {proofs}=await store.readState();
+ const link={id:proof.id,version:proof.version};
+ const order={source:'project',projectId:'p',orderer:{purchaserEmail:'anna@example.test'},approvedProof:link};
+ const buyer=users.find(user=>user.id==='buyer'),other=users.find(user=>user.id==='other');
+ const downloaded=await approvals.orderPdf(link,order,buyer,proofs);
+ assert.deepEqual(downloaded.bytes,(await api('GET',`/api/project-proofs/${proof.id}/pdf`)).data);
+ assert.equal(await approvals.orderPdf(link,order,other,proofs),null);
+ assert.equal(await approvals.orderPdf(link,{...order,approvedProof:null},buyer,proofs),null);
+ assert.equal(await approvals.orderPdf(link,{...order,projectId:'another-project'},buyer,proofs),null);
+}));
 test('selection freezes only chosen standard/custom signs, original bytes and quote without migrating live data',()=>fixture(async({prepare,api,store,project,catalog})=>{
  const before=clone(project),result=await prepare();assert.equal(result.status,201);const proof=result.data.proof;assert.match(proof.proofNumber,/^KOR-\d{4}-0001$/);assert.equal(proof.version,'1.1');
  const saved=await store.readDocument(proof.id);assert.equal(saved.project.drawings[0].markers.length,1);assert.equal(saved.project.signs.length,2);assert.equal(saved.assets.length,1);assert.equal(saved.assets[0].production.name,'print.svg');assert.match(saved.project.signs[0].proofImage,/^data:image\/png/);assert.equal(saved.quote.orderTotal,123);assert.deepEqual(project,before);

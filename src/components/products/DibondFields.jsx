@@ -18,8 +18,8 @@ import './DibondFields.css';
 export default function DibondFields(props){
  const sign=props.form.dibondSign||newDibondSign(props.product);
  if(isRoadSupplement(props.product))return <RoadSupplementEditor {...props} sign={sign}/>;
- if(roadSignModel(props.product)&&!isRoadSupplement(props.product))return <RoadSignMotif product={props.product} sign={sign} onChange={props.onChange} credential={props.symbolCredential}/>;
- const artworkField=props.panelOnly||isRoadSupplement(props.product)?null:<SignArtworkField label={props.projectArtwork?"Motiv för korrektur och 3D":undefined} value={sign.uploadedArtwork} credential={props.symbolCredential} onChange={art=>props.onChange({dibondSign:{...sign,uploadedArtwork:art,artworkPlacement:undefined}})}/>;
+ if(roadSignModel(props.product)&&!isRoadSupplement(props.product))return <RoadSignMotif product={props.product} sign={sign} onChange={props.onChange} credential={props.symbolCredential} allowArtworkUpload={props.allowArtworkUpload}/>;
+ const artworkField=props.allowArtworkUpload===false||props.panelOnly||isRoadSupplement(props.product)?null:<SignArtworkField label={props.projectArtwork?"Motiv för korrektur och 3D":undefined} value={sign.uploadedArtwork} credential={props.symbolCredential} onChange={art=>props.onChange({dibondSign:{...sign,uploadedArtwork:art,artworkPlacement:undefined}})}/>;
  if(sign.uploadedArtwork&&!isRoadSupplement(props.product))return <div>{artworkField}<SignArtworkPlacement sign={sign} config={getDibondConfig(props.product)} resizeSurface={changes=>resizeDibondDimensions(props.product,sign,changes)} onChange={next=>props.onChange({dibondSign:next})}/>{sign.outdoorSign?.withPosts&&<label>Stolparnas totalhöjd (mm)<input type="number" min={Number(sign.heightMm)+100} max="4000" value={sign.outdoorSign.totalHeightMm} onChange={e=>props.onChange({dibondSign:{...sign,outdoorSign:{...sign.outdoorSign,totalHeightMm:e.target.value}}})}/></label>}</div>;
  if(sign.outdoorSign?.kind==='direction'&&!props.panelOnly)return <DirectionSignFields product={props.product} sign={sign} onChange={next=>props.onChange({dibondSign:next})} showHelp={props.showHelp} editorView={props.editorView} symbolCredential={props.symbolCredential}/>;
  return <>{artworkField}<SignInspector {...props} sign={sign}/></>;
@@ -27,7 +27,7 @@ export default function DibondFields(props){
 function RoadSupplementEditor(props){
  const {sign,product,onChange}=props;
  useEffect(()=>{if(!sign.roadSupplement)onChange({dibondSign:{...newDibondSign(product),...sign,roadSupplement:true,frameEnabled:false,cornerRadiusMm:0}});},[sign,product,onChange]);
- const artworkField=<SignArtworkField value={sign.uploadedArtwork} credential={props.symbolCredential} onChange={art=>onChange({dibondSign:{...sign,uploadedArtwork:art,artworkPlacement:undefined}})}/>;
+ const artworkField=props.allowArtworkUpload!==false&&<SignArtworkField value={sign.uploadedArtwork} credential={props.symbolCredential} onChange={art=>onChange({dibondSign:{...sign,uploadedArtwork:art,artworkPlacement:undefined}})}/>;
  return <>{artworkField}{sign.uploadedArtwork?<SignArtworkPlacement sign={sign} config={getDibondConfig(product)} resizeSurface={changes=>resizeDibondDimensions(product,sign,changes)} onChange={next=>onChange({dibondSign:next})}/>:<SignInspector {...props} sign={{...sign,roadSupplement:true}}/>}</>;
 }
 function SignInspector({product,sign,onChange,showHelp=true,symbolCredential,panelOnly=false,selectionScope=sign,selectionPanel=0,editorHeader,extraSettings,editorView}){

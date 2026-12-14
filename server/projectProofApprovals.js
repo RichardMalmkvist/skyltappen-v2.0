@@ -2,6 +2,7 @@ const {expandHangingStackMarkers}=require('../src/data/hangingStack');
 const {projectSigns}=require('./projectSigns');
 const {selectProofSigns,proofIdentity,freezeCustomSigns,proofSignLocations,seriesKey,compareVersion}=require('./projectProofSnapshot');
 const {makeProjectProofPdf,validateProofArtwork,pdfHash}=require('./projectProofPdf');
+const {orderBelongsToUser}=require('../src/data/orderOwnership');
 const fs=require('fs'),path=require('path'),crypto=require('crypto');
 const email=value=>String(value||'').trim().toLowerCase();
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -208,6 +209,16 @@ function installProjectProofApprovals(app,{store,accountSession,readUsers,readPr
  });}
  app.post('/api/project-proofs/:id/comments',feedback('comment'));
  app.post('/api/project-proofs/:id/request-changes',feedback('changes_requested'));
- return {notificationsFor,markRead,clearRead};
+ async function orderPdf(link, order, user, proofs) {
+  const attachedToOwnOrder=order.approvedProof?.id===link.id&&orderBelongsToUser(order,user);
+  const proof=proofs.find(proof=>proof.id===link.id&&String(proof.projectId)===String(order.projectId)&&
+    (visible(proof,user)||attachedToOwnOrder));
+  if(!proof?.pdf)return null;
+  const document=await store.readDocument(proof.id);
+  if(!document?.archivedPdf)return null;
+  const filename=`${proof.proofNumber||proof.projectNumber}_v${proof.version}.pdf`.replace(/[^a-zA-Z0-9._-]/g,'_');
+  return {filename,bytes:Buffer.from(document.archivedPdf.data,'base64')};
+ }
+ return {notificationsFor,markRead,clearRead,orderPdf};
 }
 module.exports={createProofStore,installProjectProofApprovals};

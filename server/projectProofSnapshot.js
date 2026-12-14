@@ -1,6 +1,7 @@
 const {createSignArtworkStore}=require('./signArtwork');
 const {getSignArtwork,getProjectProductionArtwork}=require('../src/data/signArtwork');
 const {projectSigns}=require('./projectSigns');
+const {withoutBuyerSignHistory}=require('./projectSignChanges');
 const {createArticleProductionStore}=require('./articleProduction');
 const {createProjectSignFileStore}=require('./projectSignFiles');
 const crypto=require('crypto');
@@ -14,7 +15,7 @@ function selectProofSigns(project,keys){
  const all=projectSigns(project),selected=keys===undefined?all.map(sign=>sign.key):keys;
  if(!Array.isArray(selected)||!selected.length||selected.length>1000||selected.some(key=>typeof key!=='string')||new Set(selected).size!==selected.length)problem('Markera minst en skylt, högst 1000, utan dubbletter.');
  const found=new Set(all.map(sign=>sign.key));if(selected.some(key=>!found.has(key)))problem('Någon vald skylt har tagits bort. Uppdatera skyltlistan.');
- const chosen=new Set(selected),frozen=clone(project);
+ const chosen=new Set(selected),frozen=clone(withoutBuyerSignHistory(project));
  frozen.signs=(frozen.signs||[]).filter(sign=>chosen.has(sign.id));
  frozen.drawings=(frozen.drawings||[]).map(drawing=>({...drawing,markers:(drawing.markers||[]).filter(sign=>chosen.has(`drawing:${drawing.id}:${sign.id}`))})).filter(drawing=>drawing.markers.length);
  return {project:frozen,keys:selected};

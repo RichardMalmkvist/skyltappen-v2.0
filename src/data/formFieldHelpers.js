@@ -520,7 +520,7 @@ export const FIELD_RENDERERS = {
   poleHeight: ({productForm,updateFormValue})=><ParkingPoleFields key="poleHeight" form={productForm} onChange={value=>updateFormValue("poleHeightMm",value)}/>,
   areaDimensions: ({selectedBadge,productForm,updateFormValue,inputStyle}) => <AreaDimensionsFields key="areaDimensions" product={selectedBadge} form={productForm} onChange={updateFormValue} inputStyle={inputStyle}/>,
   destinationCube: ({selectedBadge,productForm,setProductForm,inputStyle}) => <DestinationCubeFields product={selectedBadge} key="destinationCube" form={productForm} inputStyle={inputStyle} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
-  dibond: ({selectedBadge,productForm,setProductForm,hideHelp=false,symbolCredential,editorView,projectArtwork})=><DibondFields projectArtwork={projectArtwork} editorView={editorView} symbolCredential={symbolCredential} showHelp={!hideHelp} key="dibond" product={selectedBadge} form={productForm} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
+  dibond: ({selectedBadge,productForm,setProductForm,hideHelp=false,symbolCredential,editorView,projectArtwork,allowArtworkUpload})=><DibondFields allowArtworkUpload={allowArtworkUpload} projectArtwork={projectArtwork} editorView={editorView} symbolCredential={symbolCredential} showHelp={!hideHelp} key="dibond" product={selectedBadge} form={productForm} onChange={changes=>setProductForm(previous=>({...previous,...changes}))}/>,
   doorSymbol: renderDoorSymbolField,
   doorNumber: renderDoorNumberField,
   name: createTextFieldRenderer("name"),

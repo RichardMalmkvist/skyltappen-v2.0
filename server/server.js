@@ -21,6 +21,8 @@ const {installArticleProduction,snapshotProductionFiles}=require('./articleProdu
 const {installDibondSymbols}=require('./dibondSymbols');
 const {validateAttachments,createOrderAttachments}=require('./orderAttachments');
 const {purchaserEmail,orderBelongsToUser,purchaserAccountId,getOrderOwner}=require('../src/data/orderOwnership');
+const {projectBelongsToUser}=require('../src/data/projectPurchasers');
+const {withoutBuyerSignHistory}=require('./projectSignChanges');
 const {installDoorAccessories}=require('../src/data/doorAccessories');
 const {installHangingTextAccessories}=require('../src/data/hangingTextAccessories');
 const {installSalesUnits}=require("../src/data/salesUnits");
@@ -545,6 +547,21 @@ app.get("/api/account/orders", requireAccount, asyncRoute(async (req, res) => {
   } catch { return res.status(500).json({ message: "Kunde inte läsa beställningar." }); }
 }));
 let projectProofApprovals;
+app.get('/api/account/orders/:id/proof', requireAccount, asyncRoute(async (req, res) => {
+  const user = (await readUsers()).find(user => user.id === req.accountId && user.status === 'approved');
+  if (!user) return res.status(403).json({message: 'Kontot är inte aktivt.'});
+  const order = (await readOrders()).find(order => String(order.id) === req.params.id &&
+    (user.role !== 'bestallare' || (buyerOrderVisible(order) && orderBelongsToUser(order,user))));
+  if (order?.source === 'project' && order.projectId) {
+    const proofs = await readProjectProofs();
+    const link = projectOrderProof(order, proofs);
+    const pdf = link && await projectProofApprovals.orderPdf(link, order, user, proofs);
+    if (pdf) {
+      return res.set({'Content-Type':'application/pdf','Content-Disposition':`inline; filename="${pdf.filename}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}).send(pdf.bytes);
+    }
+  }
+  return res.status(404).json({message: 'Ordern saknar en tillgänglig korrektur-PDF.'});
+}));
 function visibleAccountNotification(event, now = Date.now()) {
   if (event.dismissedAt || !["godkänd", "levererad"].includes(event.status)) return false;
   if (!event.readAt) return true;
@@ -809,7 +826,7 @@ app.get("/api/projects", asyncRoute(async (req, res) => {
     const projects = await readProjects();
     if (clearMissingProjectOrderLinks(projects, await readOrders())) await writeProjects(projects);
     const reservations=await orderNumbers.reservations();
-    res.set("Cache-Control","no-store").json({ projects:projects.map(project=>({...project,reservedOrderNumber:reservations[`project:${project.id}`]||project.orderNumber||null})), folders:await projectFolders.readFolders() });
+    res.set("Cache-Control","no-store").json({ projects:projects.map(project=>({...withoutBuyerSignHistory(project),reservedOrderNumber:reservations[`project:${project.id}`]||project.orderNumber||null})), folders:await projectFolders.readFolders() });
   }
   catch (e) { logServerError('Kunde inte läsa projekt:',e); res.status(500).json({ message: "Kunde inte läsa projekt." }); }
 }));
@@ -899,7 +916,15 @@ app.get("/api/projects/:id/drawings/:drawingId/file", asyncRoute(async (req, res
 // Skyltmarkeringar: koordinater normaliseras till varje PDF-sida (0..1).
 const {markerFields,createUpdateMarkerHandler}=require('./projectMarkerFields');
 const {installProjectSigns}=require('./projectSigns');
-installProjectSigns(app,{readProjects,writeProjects,readCatalog,readAccess,adminAccess,markerFields,blobFor:projectsBlob,directory:__dirname});
+installProjectSigns(app,{
+  readProjects,writeProjects,readCatalog,readAccess,adminAccess,markerFields,blobFor:projectsBlob,directory:__dirname,
+  buyerAccess:async(req,project)=>{
+    const session=await accountSession(req);
+    if(session?.role!=='bestallare')return false;
+    const user=(await readUsers()).find(user=>user.id===session.id&&user.status==='approved');
+    return Boolean(user&&projectBelongsToUser(project,user));
+  }
+});
 
 app.post("/api/projects/:id/drawings/:drawingId/markers", asyncRoute(async (req, res) => {
   if (!(await adminAccess(req))) return res.status(403).json({ message: "Åtkomst nekad." });
@@ -1110,7 +1135,17 @@ function normalizeOrderDetails(order = {}) {
 }
 
 // Shared project order flow includes drawing markers, standalone articles and Corel originals.
-const readProjectOrderAsset=installProjectOrderFiles(app,{readOrders:readOrdersForProduction,staffAccess,blobFor:projectsBlob,directory:__dirname});
+const readProjectOrderAsset=installProjectOrderFiles(app,{
+  readOrders:readOrdersForProduction,staffAccess,
+  buyerOwnOrder:async req=>{
+    const session=await accountSession(req);
+    if(session?.role!=='bestallare')return null;
+    const user=(await readUsers()).find(user=>user.id===session.id&&user.status==='approved');
+    if(!user)return null;
+    return (await readOrders()).find(order=>String(order.id)===req.params.id&&buyerOrderVisible(order)&&orderBelongsToUser(order,user));
+  },
+  blobFor:projectsBlob,directory:__dirname
+});
 installProjectOrders(app,{readProjects,writeProjects,readOrdersForUpdate,writeOrders,readCatalog:readProjectBoardCatalog,staffAccess,adminAccess,accountSession,readUsers,purchaserAccountId,prepareOrderParts,addOrderStatusNotification,reserveProjectOrderNumber,getNextSubmissionNumber,getProjectDocumentDetails,getProjectOrderer,clearMissingProjectOrderLinks,readAsset:readProjectOrderAsset,readProofs:readProjectProofs});
 
 // Ändra produktionsplanering på en redan godkänd order, även manuella ordrar.

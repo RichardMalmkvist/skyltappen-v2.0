@@ -1,6 +1,7 @@
 import {WorkspaceStatus,WorkspaceSkeleton,WorkspaceFeedback} from '../workspace/WorkspaceUI';
 import OrderPdfAttachments from "./OrderPdfAttachments";
 import OrderAcknowledgementModal from "./OrderAcknowledgementModal";
+import OrderProofModal from "./OrderProofModal";
 import { useEffect, useMemo, useState } from "react";
 import OrderUserFilter, { getOrderOwner, orderMatchesUser } from "./OrderUserFilter";
 import { orderStatusLabel } from "./OrderNotifications";
@@ -68,13 +69,15 @@ const total=order=>order.orderTotal ?? order.totalPrice ?? order.total ?? (order
 function Info({title,rows}) {return <section className="account-info"><h3>{title}</h3><dl>{rows.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value||'–'}</dd></div>)}</dl></section>;}
 function OrderDetail({order,token}) {
  const [showAcknowledgement,setShowAcknowledgement]=useState(false);
+ const [showProof,setShowProof]=useState(false);
  const contact=order.orderer||{},details=getOrderDetails(order);
  return <section className="account-order-detail" aria-label="Vald order"><header><div><small>{order.orderNumber||order.submissionNumber}</small><h2>Order</h2><span>{date(order.createdAt)}</span></div><WorkspaceStatus status={order.status} label={orderStatusLabel(order.status)}/></header>
  <div className="account-order-info"><div><Info title="Kund / kontakt" rows={[["Kund / verksamhet",getOrderCustomer(order)||order.delivery?.company],["Kontakt",contact.ordererName],["E-post",contact.ordererEmail],["Telefon",contact.ordererPhone],["Ansvarsnummer",contact.accountNumber]]}/><Info title="Beställare" rows={[["Namn",contact.purchaserName||getOrderOwner(order).name],["Telefon",contact.purchaserPhone],["Mejl",contact.purchaserEmail||getOrderOwner(order).email]]}/></div><Info title="Projekt / objekt" rows={[["Referens",details.customerReference],["Projekt",details.projectName],["Projektkod",details.projectCode],["Förv. obj.",details.managementObject],["Målpunkt",details.targetPoint],["Fastighet",details.property],["Byggnad",details.building],["Plan / rum",[details.floor,details.room].filter(Boolean).join(' / ')],["Önskat datum",details.requestedCompletionDate],["Utförande",details.requestedExecutionNote],["Leveransdatum",order.productionPlan?.deliveryDate]]}/></div>
  <div className="account-articles"><table><thead><tr><th>Artikel</th><th>Beskrivning</th><th>Antal</th><th>Summa</th></tr></thead><tbody>{(order.cart||[]).map((item,index)=><tr key={index}><td>{item.badgeName||item.productName||item.name||'Artikel'}<small>Art.nr {item.articleNumber||'–'}</small></td><td>{getCartItemDisplayRows(item).map((row,i)=><div key={i}><span>{row.label}</span> {row.value}</div>)}</td><td>{item.quantity??1} st</td><td>{money(rowTotal(item))}</td></tr>)}</tbody><tfoot><tr><td colSpan="3">Ordersumma</td><td>{money(total(order))}</td></tr></tfoot></table></div>
  {contact.messageToSupplier&&<p>Orderinformation: {contact.messageToSupplier}</p>}<OrderPdfAttachments files={order.attachments||[]} orderId={order.id} headers={{Authorization:`Bearer ${token}`}}/>
- <div className="account-order-actions"><button type="button" onClick={()=>setShowAcknowledgement(true)}>Ordererkännande</button></div>
+ <div className="account-order-actions"><button type="button" onClick={()=>setShowAcknowledgement(true)}>Ordererkännande</button>{Boolean(order.approvedProof||order.cart?.length)&&<button type="button" onClick={()=>setShowProof(true)}>Korrektur</button>}</div>
  {showAcknowledgement&&<OrderAcknowledgementModal order={order} onClose={()=>setShowAcknowledgement(false)}/>}
+ {showProof&&<OrderProofModal order={order} buyerToken={token} onClose={()=>setShowProof(false)}/>}
  </section>;
 }
 

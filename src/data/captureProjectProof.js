@@ -122,7 +122,8 @@ export async function captureProjectProof(root,headers={},onProgress=()=>{}) {
   descriptionText.push(lines);
   async function renderPage(){
    const html=new XMLSerializer().serializeToString(clone);
-   const source=`<svg xmlns="http://www.w3.org/2000/svg" width="${bounds.width}" height="${bounds.height}"><foreignObject width="100%" height="100%">${html}</foreignObject></svg>`;
+   // Rasterize the SVG at the export resolution instead of enlarging a screen-size image.
+   const source=`<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}" viewBox="0 0 ${bounds.width} ${bounds.height}" preserveAspectRatio="none"><foreignObject width="${bounds.width}" height="${bounds.height}">${html}</foreignObject></svg>`;
    const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(source);await image.decode();
    context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
    drawHangingStripes(page,bounds,canvas,context);

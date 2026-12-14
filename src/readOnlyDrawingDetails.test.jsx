@@ -33,6 +33,45 @@ test('Admin retains editable fields and save/delete actions',async()=>{
  expect(within(dialog).getByDisplayValue('LABORATORIET')).toBeEnabled();expect(within(dialog).getByRole('button',{name:'Spara skylt i projektet'})).toBeEnabled();expect(within(dialog).getByRole('button',{name:'Ta bort skylt'})).toBeEnabled();
 });
 
+test('assigned buyer saves the selected drawing sign and sees the change on its row',async()=>{
+ const onSaved=jest.fn();
+ fetch.mockImplementation(async (url,options)=>{
+  if(options?.method==='PATCH'){
+   expect(url).toBe('/api/projects/project/signs/drawing%3Adrawing%3Amarker/buyer-edit');
+   const body=JSON.parse(options.body);
+   expect(body.expectedUpdatedAt).toBeNull();
+   expect(body.configuration.customText).toBe('Nytt laboratorium');
+   return {ok:true,json:async()=>({sign:{...marker,text:body.text,configuration:body.configuration,buyerEditedAt:'2026-12-14T10:00:00Z'}})};
+  }
+  return {ok:true,arrayBuffer:async()=>new ArrayBuffer(1)};
+ });
+ render(<ProjectDrawingPlanner readOnly canEditExistingSigns project={project} drawing={drawing} headers={{}} catalog={{articles:[article],categories:[]}} onClose={()=>{}} onSaved={onSaved}/>);
+ fireEvent.click(await screen.findByTitle(/S001 – 0601/));
+ const dialog=screen.getByRole('dialog',{name:'Välj och anpassa skylt'});
+ expect(within(dialog).queryByRole('button',{name:'Ta bort skylt'})).not.toBeInTheDocument();
+ fireEvent.change(within(dialog).getByDisplayValue('LABORATORIET'),{target:{value:'Nytt laboratorium'}});
+ fireEvent.click(within(dialog).getByRole('button',{name:'Spara skylt i projektet'}));
+ expect(await screen.findByText('Ändrad av beställare')).toBeInTheDocument();
+ expect(onSaved).toHaveBeenCalledTimes(1);
+});
+
+test('admin opens the change history on the drawing marker and sees the date and values',async()=>{
+ const at='2026-12-14T10:15:00Z';
+ const updated={...marker,buyerEditedAt:at};
+ const plan={...drawing,markers:[updated]};
+ fetch.mockImplementation(async url=>String(url).endsWith('/changes')
+  ? {ok:true,json:async()=>({lastEditedAt:at,entries:[{at,changes:[{label:'Bredd',before:'650 mm',after:'700 mm'}]}]})}
+  : {ok:true,arrayBuffer:async()=>new ArrayBuffer(1)});
+ render(<ProjectDrawingPlanner project={project} drawing={plan} headers={{'x-admin-password':'admin'}} catalog={{articles:[article],categories:[]}} onClose={()=>{}}/>);
+ fireEvent.click(await screen.findByTitle(/S001 – 0601/));
+ const dialog=screen.getByRole('dialog',{name:'Välj och anpassa skylt'});
+ fireEvent.click(within(dialog).getByText('Ändringshistorik'));
+ expect(await within(dialog).findByText('700 mm')).toBeInTheDocument();
+ expect(within(dialog).getByText('650 mm')).toBeInTheDocument();
+ expect(dialog.querySelector(`time[datetime="${at}"]`)).toHaveTextContent('11:15');
+ expect(fetch).toHaveBeenCalledWith('/api/projects/project/signs/drawing%3Adrawing%3Amarker/changes',expect.objectContaining({headers:{'x-admin-password':'admin'}}));
+});
+
 test.each([false,true])('A buyer can open saved dimensions and finish details (standalone=%s)', async signOnly => {
  const dibond = {id:'dibond',articleNumber:'0706',name:'Dibondskylt',format:'Max 900 × 900 mm',previewType:'dibond_sign',fields:{dibond:true},material:'Dibond'};
  const savedSign = {...marker,articleId:dibond.id,unplaced:signOnly,configuration:{dibondSign:{
