@@ -1,0 +1,11 @@
+.project-sign-change-history{margin-top:12px;padding:12px 0;border-top:1px solid #e3dfda;font-size:13px}
+.project-sign-change-history>summary{cursor:pointer}
+.project-sign-change-events,.project-sign-change-events ul{padding:0;list-style:none}
+.project-sign-change-events{max-height:320px;overflow:auto}
+.project-sign-change-events>li{padding:10px 0;border-bottom:1px solid #e3dfda}
+.project-sign-change-meta{display:flex;flex-wrap:wrap;gap:4px 10px}
+.project-sign-change-events time{color:#655e57}
+.project-sign-change-events ul>li{padding-top:8px;overflow-wrap:anywhere}
+.project-sign-change-events dl{margin:4px 0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.project-sign-change-events dt{color:#655e57}
+.project-sign-change-events dd{margin:0;white-space:pre-wrap}
